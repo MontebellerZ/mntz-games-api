@@ -1,0 +1,39 @@
+plan: docs/plan.md
+completed_tasks: [T001, T002, T003, T004, T005, T006, T007, T008]
+blocked_tasks: []
+evidence:
+  checkers: { passed: 19, failed: 0, project: tests/Monteverso.Checkers.Tests }
+  frontend: { tests_passed: 12, lint: passed, build: passed }
+  backend: { release_publish: passed, pending_model_changes: false }
+  integration:
+    project: tests/Monteverso.IntegrationTests
+    result: passed
+    database: disposable SQL Server catalog
+    assertions:
+      - account registration, email confirmation, authenticated cookie and password reset
+      - SignalR WebSocket refresh for participant
+      - matching by exact rhythm, cancellation, presence lease
+      - only one claim for the same invite, expiration, refusal of own invite
+      - wrong player, invalid trajectory, duplicate requests and stale position
+      - clock increment, unattended flag fall, draw agreement, resignation and history
+  browser:
+    result: passed
+    environment: production frontend bundle, real API, real SQL, two isolated Edge contexts (desktop and mobile viewport)
+    exercised: [registration, login, invite-through-login, match, move, page-reload, agreed-draw, public-queue]
+    limitations: fixture confirmed the two disposable email addresses; token exchange tested separately via captured mail
+external_services:
+  production_database: not_modified
+  real_smtp_delivery: not_tested
+  public_deployment: not_performed
+repository_layout_validation:
+  date: "2026-12-10"
+  working_directory: API repository root
+  solution_build: passed
+  checkers_tests: { passed: 19, failed: 0 }
+  sql_http_integration: { passed: 1, failed: 0 }
+  ef_local_tool: passed
+  pending_model_changes: false
+  release_publish: passed
+  project_references_within_repository: true
+  documentation_links_within_repository: true
+  local_credentials: secrets script removed; appsettings.json is a labeled template; gitignored appsettings.Development.json is the full local copy; startup rejects unfilled labels

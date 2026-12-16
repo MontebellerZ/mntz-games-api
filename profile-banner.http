@@ -1,0 +1,27 @@
+@baseUrl = http://localhost:5080
+@session = COLE_O_COOKIE_DA_SESSAO_LOCAL
+@bannerUrl = /api/banners/ID_DO_JOGADOR/ID_DO_BANNER
+
+### Upload (201). Use um banner.jpg local e copie o Location para bannerUrl.
+POST {{baseUrl}}/api/accounts/banner
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+Content-Type: multipart/form-data; boundary=MonteversoBanner
+
+--MonteversoBanner
+Content-Disposition: form-data; name="image"; filename="banner.jpg"
+Content-Type: image/jpeg
+
+< ./banner.jpg
+--MonteversoBanner--
+
+### Banner atual (200, WebP)
+GET {{baseUrl}}{{bannerUrl}}
+
+### Remover banner (204)
+DELETE {{baseUrl}}/api/accounts/banner
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+
+### URL antiga depois de remover (404, em cliente sem cache)
+GET {{baseUrl}}{{bannerUrl}}

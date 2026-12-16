@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Monteverso.Api/Monteverso.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Monteverso.IntegrationTests/Monteverso.Integration.csproj" />
+    <Project Path="tests/Monteverso.Checkers.Tests/Checkers.Tests.csproj" />
+  </Folder>
+</Solution>

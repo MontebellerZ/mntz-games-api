@@ -1,0 +1,30 @@
+metadata:
+  generated: '2026-12-10'
+  source_tasks: docs/plan.md
+  last_updated: '2026-12-10'
+summary: {total_tasks: 1, completed_tasks: 1, in_progress_tasks: 0, pending_tasks: 0, completion_percentage: 100}
+tasks:
+  - task_id: T004
+    description: Brazilian competition board rules and automatic results
+    status: completed
+    implementation:
+      files_changed:
+        - {file: src/Monteverso.Api/Games/Checkers/Domain/CheckersState.cs}
+        - {file: src/Monteverso.Api/Games/Checkers/Domain/CheckersEngine.cs}
+        - {file: src/Monteverso.Api/Games/Checkers/Domain/Regras.md}
+        - {file: tests/Monteverso.Checkers.Tests/Program.cs}
+        - {file: tests/Monteverso.Checkers.Tests/Checkers.Tests.csproj}
+    verification:
+      build_passed: true
+      test_results:
+        command: 'dotnet run --project .\tests\Monteverso.Checkers.Tests\Checkers.Tests.csproj -c Release'
+        passed: 19
+        failed: 0
+        skipped: 0
+        failures: []
+    upstream_trace: {plan_item: '3.1', requirements: [REQ-003]}
+pending_tasks: []
+untracked_changes: []
+traceability_chain:
+  - {requirement: REQ-003, plan_phase: P3, plan_item: '3.1', tasks: [T004], status: complete}
+validation: {passed: true, errors: [], warnings: [], blocking_issues: []}

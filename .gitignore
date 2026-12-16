@@ -1,0 +1,37 @@
+**/bin/
+**/obj/
+**/TestResults/
+.vs/
+.idea/
+publish/
+*.user
+*.log
+logs/
+
+# Configuração local, credenciais e dados do servidor
+.env
+.env.*
+!.env.example
+appsettings.*.json
+http-client.private.env.json
+*.pubxml
+*.publishsettings
+*.pfx
+*.p12
+*.pem
+*.key
+
+# Arquivos enviados pelos usuários (avatares e banners)
+**/App_Data/
+
+# Imagens locais usadas nos arquivos .http
+/*.jpg
+/*.jpeg
+/*.png
+/*.webp
+
+# Backups e arquivos de banco de dados
+*.bak
+*.bacpac
+*.mdf
+*.ldf

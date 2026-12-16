@@ -1,0 +1,12 @@
+source: docs/plan.md
+tasks:
+  T002: src/Monteverso.Api/Platform/Accounts/AccountsController.cs
+  T003: src/Monteverso.Api/Infrastructure/Persistence/Migrations
+  T004: src/Monteverso.Api/Games/Checkers/Domain/CheckersEngine.cs
+  T005: src/Monteverso.Api/Platform/Lobby/Application/LobbyService.cs
+  T006: src/Monteverso.Api/Platform/Matches/Application/MatchService.cs
+  T008: tests/Monteverso.IntegrationTests/OnlineGameTests.cs
+external_tasks:
+  T001: { repository: mntz-games-front, file: src/App.tsx }
+  T007: { repository: mntz-games-front, file: src/games/checkers/MatchPage.tsx }
+validation: docs/batch-report.yaml

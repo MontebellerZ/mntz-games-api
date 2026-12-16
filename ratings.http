@@ -1,0 +1,30 @@
+@baseUrl = http://localhost:5080
+@session = COOKIE_LOCAL
+@playerId = ID_DO_JOGADOR
+@seasonId = 1
+@endsOn = 2030-01-31
+
+### Temporada atual e data de Brasília
+GET {{baseUrl}}/api/seasons/current
+Cookie: monteverso.session={{session}}
+
+### Primeira temporada (201; 403 sem Admin; 409 se já iniciou)
+POST {{baseUrl}}/api/seasons
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+
+### Último dia, inclusivo (Admin; 400 para data passada)
+PUT {{baseUrl}}/api/seasons/{{seasonId}}/end
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+Content-Type: application/json
+
+{ "endsOn": "{{endsOn}}" }
+
+### Progresso público
+GET {{baseUrl}}/api/players/{{playerId}}/ratings
+Cookie: monteverso.session={{session}}
+
+### Classificação da temporada
+GET {{baseUrl}}/api/ranking?category=Blitz&page=1
+Cookie: monteverso.session={{session}}

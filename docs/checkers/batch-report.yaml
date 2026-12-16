@@ -1,0 +1,30 @@
+batch_id: T004
+completed_tasks: [T004]
+blocked_tasks: []
+files_changed:
+  T004:
+    - {file: src/Monteverso.Api/Games/Checkers/Domain/CheckersEngine.cs, change_type: created, description: Move generation and adjudication}
+    - {file: src/Monteverso.Api/Games/Checkers/Domain/CheckersState.cs, change_type: created, description: JSON game snapshot}
+    - {file: src/Monteverso.Api/Games/Checkers/Domain/Regras.md, change_type: created, description: Rule profile and boundaries}
+    - {file: tests/Monteverso.Checkers.Tests/Checkers.Tests.csproj, change_type: created, description: Standalone .NET 10 executable}
+    - {file: tests/Monteverso.Checkers.Tests/Program.cs, change_type: created, description: Rules and persistence tests}
+    - {file: tests/Monteverso.Checkers.Tests/.gitignore, change_type: created, description: Ignore test build outputs}
+upstream_artifacts_consumed:
+  T004:
+    - {artifact: docs/plan.md, used_for: REQ-003 and P3.1 acceptance scope}
+evidence_mapping:
+  T004:
+    - {upstream: "docs/plan.md#P3", output: CheckersEngine, evidence: tests/Monteverso.Checkers.Tests/Program.cs}
+traceability:
+  - {requirement: REQ-003, plan_item: '3.1', task: T004, files: [CheckersEngine.cs, CheckersState.cs, Program.cs], status: completed}
+protocol_violation: false
+errors: []
+warnings: []
+test_results:
+  T004:
+    command: 'dotnet run --project .\tests\Monteverso.Checkers.Tests\Checkers.Tests.csproj -c Release'
+    passed: 19
+    failed: 0
+    skipped: 0
+    failures: []
+    scope: Board rules, automatic draws, serialization, color symmetry and 12 seeded games; no transport, clock, DB or frontend.
