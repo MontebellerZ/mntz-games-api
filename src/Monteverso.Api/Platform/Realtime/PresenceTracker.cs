@@ -51,13 +51,13 @@ public sealed class PresenceTracker(TimeProvider clock)
         lock (gate) Get(user).Read = clock.GetUtcNow();
     }
 
-    /// <returns>Nulo enquanto o usuário está online; caso contrário, desde quando está offline.</returns>
-    public DateTimeOffset? OfflineSince(string user)
+    /// <param name="schedule">Sem hub, agende a verificação desde a última leitura, mesmo que ainda recente.</param>
+    public DateTimeOffset? OfflineSince(string user, bool schedule = false)
     {
         lock (gate)
         {
             if (!users.TryGetValue(user, out var entry)) return started;
-            if (entry.Connections > 0 || clock.GetUtcNow() - entry.Read <= ReadWindow) return null;
+            if (entry.Connections > 0 || (!schedule && clock.GetUtcNow() - entry.Read <= ReadWindow)) return null;
             return entry.Last > started ? entry.Last : started;
         }
     }

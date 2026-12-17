@@ -22,6 +22,10 @@ public sealed class DeadlineWorker(IServiceScopeFactory scopes, TimeProvider clo
                 foreach (var id in ids)
                     await scope.ServiceProvider.GetRequiredService<MatchService>().SettleDeadline(id, stoppingToken);
             }
+            catch (PlayException ex) when (ex.Status == 503)
+            {
+                log.LogWarning(ex, "Virada de temporada pendente. Nova tentativa no próximo ciclo.");
+            }
             catch (SqlException ex) when (!stoppingToken.IsCancellationRequested)
             {
                 log.LogError(ex, "Não foi possível verificar os relógios no SQL Server. Nova tentativa em 10 segundos.");

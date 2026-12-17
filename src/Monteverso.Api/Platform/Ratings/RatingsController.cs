@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Monteverso.Games.Checkers;
 
 namespace Monteverso.Platform.Ratings;
 
@@ -15,12 +16,14 @@ public sealed class RatingsController(IRatingService ratings, ISeasons seasons) 
 {
     [HttpGet("players/{id}/ratings")]
     [EndpointSummary("Progress by time category for the current season.")]
-    public Task<PlayerRanksResponse> Profile(string id, CancellationToken ct) => ratings.Profile(id, ct);
+    public Task<PlayerRanksResponse> Profile(string id, CancellationToken ct) =>
+        ratings.Profile(Rhythm.Game, Rhythm.Categories, id, ct);
 
     [HttpGet("ranking")]
     [EndpointSummary("Current Damas standings, excluding unfinished placements.")]
     public Task<StandingsResponse> Ranking(CancellationToken ct, [FromQuery] string category = "Blitz",
-        [FromQuery, Range(1, int.MaxValue / 20)] int page = 1) => ratings.Standings(category, page, ct);
+        [FromQuery, Range(1, int.MaxValue / 20)] int page = 1) =>
+        ratings.Standings(Rhythm.Game, Rhythm.Categories, category, page, ct);
 
     [HttpGet("seasons/current")]
     [EndpointSummary("Active season and the current date in Brasília.")]

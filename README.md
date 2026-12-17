@@ -16,6 +16,8 @@ mntz-games-api/
 │   ├── Platform/
 │   ├── Games/
 │   └── Infrastructure/
+├── src/Monteverso.Ratings/
+│   └── docs/Regras.md
 ├── tests/
 │   ├── Monteverso.Checkers.Tests/
 │   └── Monteverso.IntegrationTests/
@@ -89,7 +91,20 @@ A configuração conjunta está em `.vscode/launch.json` e `.vscode/tasks.json` 
 
 ## Rating e temporadas
 
-Depois de aplicar a migração `CompetitiveRatings`, reinicie a API. **Nenhuma temporada é iniciada pela migração.** Antes da primeira, a fila usa ordem de chegada e as partidas não valem pontos. Não há recálculo retroativo. Fila, convite e revanche contam na temporada vigente no instante de encerramento, inclusive quando o servidor processa um prazo vencido depois da virada.
+Consulte o **[regulamento geral de rating](./src/Monteverso.Ratings/docs/Regras.md)** para as fórmulas, exemplos e casos de fronteira. Os [ritmos, categorias e critérios de abandono de Damas](./src/Monteverso.Api/Games/Checkers/Domain/Regras.md#competição-online) pertencem à integração do jogo.
+
+Aplique as migrações até `RatingCentersAndStandings` antes de iniciar a nova versão da API. **Nenhuma temporada é iniciada pela migração.** Antes da primeira, a fila usa ordem de chegada e as partidas não valem pontos. Fila, convite e revanche contam na temporada vigente no instante de encerramento, inclusive quando o servidor processa um prazo vencido depois da virada. A migração não recalcula MMR, PDL ou resultados anteriores. Ela recupera a data de desempate de Damas quando há histórico completo desde a quinta partida. Registros antigos sem data verificável ficam antes dos novos e empatam por identificador até a próxima mudança visível.
+
+### Integração de um jogo
+
+O [motor de rating](./src/Monteverso.Ratings/RatingEngine.cs) é uma biblioteca .NET sem dependências da API, de jogos ou de banco. O jogo fornece a mesa completa e recebe um `RatingChange` por id. Não calcule uma vez por adversário: todos os participantes usam os valores **anteriores** à partida.
+
+1. A integração escolhe a categoria. Um jogo com rating único usa uma chave estável (por exemplo, `Única`) mesmo que ofereça vários relógios. O motor não conhece jogos, relógios ou categorias.
+2. Sob o bloqueio da partida, selecione a temporada pelo instante de encerramento. Use [RatingHistory.Load](./src/Monteverso.Api/Platform/Ratings/RatingHistory.cs) dentro da transação, tanto na fila quanto no resultado. Ele recupera a experiência do mesmo jogador, jogo e categoria, cria o estado inicial ou aplica `anterior.NextSeason(centros)` com um centro por virada, em ordem cronológica. Não cria classificações para temporadas puladas.
+3. Informe em cada `Participant` o estado, `RatingGames` (total de partidas anteriores **desse rating**, somando as temporadas até a atual), a colocação (1 é a melhor, com empates permitidos), o resultado de PDL (`Win`, `Draw` ou `Loss`) e se houve abandono. `RatingState.Games` conta apenas a temporada atual. No 1x1 resultado e posição devem concordar. No multiplayer, pessoas na mesma colocação podem ter resultados de PDL diferentes; o abandono exige derrota e última colocação.
+4. Chame `RatingEngine.Calculate(participantes)` uma vez. Grave o novo `State` privado com `PlayerRating.Apply(estado, instanteDeEncerramento)` junto com o resultado, na mesma transação. `PdlChange` é a variação para exibição, não uma instrução para somar pontos. Nunca serialize `State` para o cliente.
+
+[Damas](./src/Monteverso.Api/Games/Checkers/CheckersRatings.cs) traduz as cores e o resultado, aplica as alterações às entidades e guarda somente o resumo público de cada lado na partida. A leitura histórica usa esse resumo, nunca o rating atual. O lobby escolhe adversários; o motor não acessa a fila.
 
 ### Primeiro administrador
 
@@ -114,12 +129,9 @@ Saia e entre novamente para renovar o papel `Admin` no cookie do Identity. Em **
 
 ### Regras de classificação
 
-- O rating é independente por jogador, jogo, categoria e temporada. [Como no Chess.com](https://support.chess.com/en/articles/8705367-why-are-there-different-ratings-in-live-chess), o tempo estimado por jogador é o inicial mais 40 incrementos: **Bullet** abaixo de 3 min, **Blitz** de 3 a menos de 10 min e **Rápidas** de 10 min em diante. No Monteverso, **Clássicas** separa as mesas sem relógio. Nenhum novo ritmo foi habilitado.
-- O MMR começa em 1000 e nunca é devolvido ao cliente. A fila admite inicialmente 100 pontos de diferença, amplia em 5 por segundo de espera do mais antigo e remove o limite após 90 s. A presença reavalia a fila sem renovar reservas vencidas. Liga e PDL não participam da seleção.
-- Elo dinâmico por pares: `K × média(resultado − expectativa)` com expectativa `1 / (1 + 10^((MMR adversário − MMR próprio)/400))`, calculada antes da atualização de ambos. K = 40 nas primeiras 20 partidas competitivas da plataforma e na MD5 de reposicionamento; depois, 24. Cada virada aplica `(2 × MMR + 1000) / 3` quando o rating volta a ser usado. O histórico de cada temporada permanece separado.
-- Nas cinco classificatórias só muda o MMR. A quinta atribui 10 PDL na patente correspondente, limitada entre a patente anterior e três divisões abaixo dela quando houver classificação anterior. O ranking lista apenas classificados, 20 por página; quem está em MD3 aparece antes dos demais na mesma divisão, sem revelar o acumulado. Empates de classificação são ordenados pelo nome.
-- Depois da MD5, o ajuste é `(MMR − elo visível)/25 + (MMR adversário − MMR)/40`. Vitória soma `20 + ajuste` e derrota desconta `20 − ajuste`, arredondando meios para longe de zero e limitando a magnitude a 5–35. Empate aplica apenas a dificuldade, limitada a ±15, sem rebaixar nem alterar o placar da MD3. Desistência e tempo esgotado são derrotas comuns; abandono por desconexão desconta mais 15 MMR e, fora da MD5, 10 PDL.
-- As ligas vão de Madeira a Diamante, com três divisões cada, e depois Campeão, sem divisões nem teto. Ao alcançar 100 PDL, a promoção leva o excedente (mínimo 5); na divisão 3 abre uma MD3 com PDL oculto. Duas vitórias promovem com três proteções. Duas derrotas deixam 60–90 PDL e uma vitória de vantagem na próxima tentativa, salvo queda de liga. Zerar não rebaixa. Perder já em zero consome uma proteção ou rebaixa com 75 PDL e uma proteção, respeitando o piso de Madeira 1.
+- [Independência dos ratings](./src/Monteverso.Ratings/docs/Regras.md#1-independência-dos-ratings), [MMR e fator K](./src/Monteverso.Ratings/docs/Regras.md#4-mmr-e-fator-k) e [pareamento](./src/Monteverso.Ratings/docs/Regras.md#6-pareamento-por-mmr).
+- [MD5](./src/Monteverso.Ratings/docs/Regras.md#7-md5-e-primeira-classificação), [PDL](./src/Monteverso.Ratings/docs/Regras.md#8-cálculo-de-pdl), [MD3](./src/Monteverso.Ratings/docs/Regras.md#11-md3-de-promoção-entre-ligas) e [rebaixamentos](./src/Monteverso.Ratings/docs/Regras.md#12-proteções-e-rebaixamentos).
+- [Mediana e reset](./src/Monteverso.Ratings/docs/Regras.md#16-mediana-e-reset-parcial-do-mmr), [inatividade](./src/Monteverso.Ratings/docs/Regras.md#17-reposicionamento-e-inatividade) e [desempates do ranking](./src/Monteverso.Ratings/docs/Regras.md#18-ranking-e-desempates).
 
 ## Publicar com um domínio
 
@@ -158,6 +170,14 @@ dotnet run --project .\tests\Monteverso.Checkers.Tests -c Release
 ```
 
 O segundo comando executa os testes de domínio de damas (um executável de testes, não um projeto VSTest).
+
+Para rodar as regras de rating **sem SQL Server**, inclusive as simulações reproduzíveis com 2, 3 e 8 participantes:
+
+```powershell
+dotnet test .\tests\Monteverso.IntegrationTests -c Release --filter "FullyQualifiedName~RatingTests"
+```
+
+O comando completo abaixo também verifica HTTP, SignalR, ordenação, fila, prazos, virada de temporada, concorrência e reversão de uma falha de gravação. O cenário de falha adiciona e remove uma restrição somente no catálogo descartável.
 
 O teste SQL/HTTP cria um catálogo aleatório `Monteverso_Test_<guid>` e remove **somente esse catálogo** ao final. A conexão padrão de teste é `.\SQLEXPRESS01` com autenticação integrada; para outro SQL de testes, defina `MONTEVERSO_TEST_SQL` (precisa de permissão de criar e excluir o catálogo temporário). O teste não usa o banco da aplicação nem envia email real; captura códigos e links em memória e avança um relógio simulado para validar expiração, limite de tentativas, intervalo e limite horário de reenvio.
 

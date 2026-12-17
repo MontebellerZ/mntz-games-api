@@ -13,6 +13,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<Match> Matches => Set<Match>();
     public DbSet<Season> Seasons => Set<Season>();
     public DbSet<PlayerRating> Ratings => Set<PlayerRating>();
+    public DbSet<RatingCenter> RatingCenters => Set<RatingCenter>();
     public DbSet<AccountChallenge> AccountChallenges => Set<AccountChallenge>();
 
     protected override void OnModelCreating(ModelBuilder builder)
@@ -43,6 +44,12 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         rating.Property(r => r.Category).HasMaxLength(24);
         rating.HasIndex(r => new { r.UserId, r.Game, r.Category, r.SeasonId }).IsUnique();
         rating.HasIndex(r => new { r.SeasonId, r.Game, r.Category, r.Tier, r.Points });
+
+        var center = builder.Entity<RatingCenter>();
+        center.HasKey(c => new { c.Game, c.Category, c.SeasonId });
+        center.HasOne<Season>().WithMany().HasForeignKey(c => c.SeasonId);
+        center.Property(c => c.Game).HasMaxLength(48);
+        center.Property(c => c.Category).HasMaxLength(24);
 
         var ticket = builder.Entity<LobbyTicket>();
         ticket.HasKey(t => t.UserId);

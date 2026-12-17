@@ -17,4 +17,7 @@
   <ItemGroup>
     <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Monteverso.Ratings\Monteverso.Ratings.csproj" />
+  </ItemGroup>
 </Project>

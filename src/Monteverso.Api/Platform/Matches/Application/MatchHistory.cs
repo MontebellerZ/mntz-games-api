@@ -1,8 +1,8 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.EntityFrameworkCore;
+using Monteverso.Games.Checkers;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Accounts;
-using Monteverso.Platform.Lobby;
 
 namespace Monteverso.Platform.Matches.Application;
 

@@ -1,10 +1,10 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Monteverso.Games.Checkers;
 using Monteverso.Games.Checkers.Domain;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Accounts;
-using Monteverso.Platform.Lobby;
 using Monteverso.Platform.Ratings;
 using Monteverso.Platform.Realtime;
 
@@ -20,31 +20,32 @@ public sealed record MatchView(Guid Id, string Rhythm, string WhiteId, string Wh
     long GraceMs, bool WhiteOnline, bool BlackOnline, long? AbandonMs, string? DrawDeclinedBy,
     string? RematchBy, Guid? RematchId, bool RematchDeclined, bool CanRematch, RatingResultResponse? Rating);
 
-public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotifier notifier, PresenceTracker presence, IRatingService ratings)
+public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotifier notifier, PresenceTracker presence, CheckersRatings ratings)
 {
     delegate Task Command(Match m, string side, CheckersState state, DateTimeOffset now);
 
     static Command Sync(Action<Match, string, CheckersState, DateTimeOffset> command) =>
         (m, side, state, now) => { command(m, side, state, now); return Task.CompletedTask; };
 
-    internal static Match New(string player, string opponent, Rhythm rhythm, DateTimeOffset now)
+    internal Match New(string player, string opponent, Rhythm rhythm, DateTimeOffset now)
     {
         var playerIsWhite = RandomNumberGenerator.GetInt32(2) == 0;
         return Create(playerIsWhite ? player : opponent, playerIsWhite ? opponent : player, rhythm, now);
     }
 
     // The first clock starts after a short grace, so a slow connection does not lose time loading the table.
-    static Match Create(string white, string black, Rhythm rhythm, DateTimeOffset now)
+    Match Create(string white, string black, Rhythm rhythm, DateTimeOffset now)
     {
         var state = CheckersEngine.Initial();
         var ms = rhythm.Minutes * 60_000L;
         var start = rhythm.HasClock ? now + MatchRules.FirstMoveGrace : now;
-        return new Match
+        var match = new Match
         {
             Rhythm = rhythm.Id, WhiteId = white, BlackId = black, StateJson = JsonSerializer.Serialize(state),
-            WhiteToMove = state.WhiteToMove, WhiteMs = ms, BlackMs = ms, TurnStartedAt = start,
-            Deadline = rhythm.HasClock ? start.AddMilliseconds(ms) : null
+            WhiteToMove = state.WhiteToMove, WhiteMs = ms, BlackMs = ms, TurnStartedAt = start
         };
+        match.Deadline = Limit(match, schedule: true).At;
+        return match;
     }
 
     static (long White, long Black) Balances(Match m, DateTimeOffset now)
@@ -68,12 +69,12 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
     }
 
     // The mover loses at the earlier of the clock running out or a disconnection lasting longer than the abandonment wait.
-    (DateTimeOffset? At, bool Abandon) Limit(Match m)
+    (DateTimeOffset? At, bool Abandon) Limit(Match m, bool schedule = false)
     {
         var clockAt = Rhythm.Find(m.Rhythm).HasClock
             ? m.TurnStartedAt.AddMilliseconds(m.WhiteToMove ? m.WhiteMs : m.BlackMs)
             : (DateTimeOffset?)null;
-        if (presence.OfflineSince(m.WhiteToMove ? m.WhiteId : m.BlackId) is not { } since) return (clockAt, false);
+        if (presence.OfflineSince(m.WhiteToMove ? m.WhiteId : m.BlackId, schedule) is not { } since) return (clockAt, false);
         var abandonAt = (since > m.TurnStartedAt ? since : m.TurnStartedAt) + MatchRules.AbandonAfter;
         return clockAt is null || abandonAt < clockAt ? (abandonAt, true) : (clockAt, false);
     }
@@ -82,7 +83,7 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
     async Task<bool> Settle(Match m, DateTimeOffset now, CancellationToken ct)
     {
         if (m.Result is not null) return false;
-        var (at, abandon) = Limit(m);
+        var (at, abandon) = Limit(m, schedule: true);
         // A late reconnect must not cancel a persisted abandonment before the deadline worker runs.
         if (m.Deadline is { } pending && pending <= now && (at is null || pending < at))
             (at, abandon) = (pending, true);
@@ -157,7 +158,7 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
             if (!afterEnd && m.Result is not null) await ratings.Record(m, false, ct);
             changed = true;
         }
-        if (m.Result is null) m.Deadline = Limit(m).At;
+        if (m.Result is null) m.Deadline = Limit(m, schedule: true).At;
         if (changed) m.Version++;
         if (changed || m.Deadline != deadline)
         {
@@ -190,7 +191,7 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
             participant ? m.DrawDeclinedBy : null, participant ? m.RematchBy : null, participant ? m.RematchId : null,
             participant && m.RematchDeclined,
             participant && m.Result is not null && m.RematchId is null && !m.RematchDeclined && now - m.FinishedAt <= MatchRules.RematchWindow,
-            MatchRatings.For(m, side));
+            CheckersRatings.For(m, side));
     }
 
     async Task<MatchScore> Score(Match m, CancellationToken ct)

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Microsoft.EntityFrameworkCore;
+using Monteverso.Games.Checkers;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Accounts;
 using Monteverso.Platform.Matches.Application;
@@ -12,7 +13,8 @@ public sealed record InviteView(string Code, string Rhythm, DateTimeOffset Expir
 public sealed record LobbyView(Rhythm[] Rhythms, string? Queue, InviteView? Invite, Guid? MatchId, string? LastRhythm);
 public sealed record InviteDetails(string Host, string? HostAvatarUrl, Rhythm Rhythm, DateTimeOffset ExpiresAt, bool Own);
 
-public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotifier notifier, IRatingService ratings)
+public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotifier notifier, ISeasons seasons,
+    MatchService matches, CheckersRatings ratings)
 {
     static readonly TimeSpan QueueLease = TimeSpan.FromSeconds(90);
 
@@ -59,12 +61,30 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
     async Task<string?> Pair(LobbyTicket player, DateTimeOffset now, CancellationToken ct)
     {
         player.ExpiresAt = now + QueueLease;
-        var opponent = await ratings.Opponent(player, now, ct);
+        var opponent = await Opponent(player, now, ct);
         if (opponent is null) return null;
         db.Tickets.Remove(player);
         db.Tickets.Remove(opponent);
-        db.Matches.Add(MatchService.New(player.UserId, opponent.UserId, Rhythm.Find(player.Rhythm), now));
+        db.Matches.Add(matches.New(player.UserId, opponent.UserId, Rhythm.Find(player.Rhythm), now));
         return opponent.UserId;
+    }
+
+    async Task<LobbyTicket?> Opponent(LobbyTicket player, DateTimeOffset now, CancellationToken ct)
+    {
+        var candidates = await db.Tickets.Where(t => t.InviteCode == null && t.Rhythm == player.Rhythm
+            && t.UserId != player.UserId && t.ExpiresAt > now).OrderBy(t => t.CreatedAt).ThenBy(t => t.UserId).ToListAsync(ct);
+        if (candidates.Count == 0 || await seasons.At(now, ct) is not int season) return candidates.FirstOrDefault();
+        var category = Rhythm.Find(player.Rhythm).Category;
+        var ids = candidates.Select(t => t.UserId).Append(player.UserId).ToArray();
+        var skills = await ratings.Load(category, season, ids, ct);
+        var mmr = skills[player.UserId].State.Mmr;
+        double Gap(LobbyTicket t) => Math.Abs(mmr - skills[t.UserId].State.Mmr);
+        bool Eligible(LobbyTicket t)
+        {
+            var waited = now - (t.CreatedAt < player.CreatedAt ? t.CreatedAt : player.CreatedAt);
+            return waited.TotalSeconds >= 90 || Gap(t) <= 100 + 5 * waited.TotalSeconds;
+        }
+        return candidates.Where(Eligible).MinBy(Gap);
     }
 
     public async Task<InviteDetails> Details(string user, string code, CancellationToken ct)
@@ -91,7 +111,7 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
         if (await ActiveMatch(user, ct) is not null) throw new PlayException(409, "Você já está em uma partida.");
         await db.Tickets.Where(t => t.UserId == user).ExecuteDeleteAsync(ct);
         db.Tickets.Remove(invite);
-        db.Matches.Add(MatchService.New(invite.UserId, user, Rhythm.Find(invite.Rhythm), now));
+        db.Matches.Add(matches.New(invite.UserId, user, Rhythm.Find(invite.Rhythm), now));
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         await notifier.Changed(user, invite.UserId);

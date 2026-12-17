@@ -24,7 +24,7 @@ using Xunit;
 
 namespace Monteverso.Integration;
 
-public sealed class OnlineGameTests
+public sealed partial class OnlineGameTests
 {
     sealed record Mail(string Code, string Token);
 
@@ -114,7 +114,7 @@ public sealed class OnlineGameTests
                         s.AddDataProtection().UseEphemeralDataProtectionProvider();
                     });
                 });
-                host.Factory.UseKestrel(0);
+                host.Factory.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
                 return host;
             }
             catch
@@ -240,20 +240,20 @@ public sealed class OnlineGameTests
         var login = await Send(a, HttpMethod.Post, "/api/accounts/login", new { user.Email, password = Password });
         Assert.True(login["isAdmin"]!.GetValue<bool>());
         var today = DateOnly.FromDateTime(host.Clock.GetUtcNow().ToOffset(TimeSpan.FromHours(-3)).DateTime);
-        await Send(a, HttpMethod.Post, "/api/seasons", status: 201);
+        var starts = await Task.WhenAll(a.PostAsync("/api/seasons", null), a.PostAsync("/api/seasons", null));
+        Assert.Equal([201, 409], starts.Select(r => (int)r.StatusCode).Order().ToArray());
+        foreach (var response in starts) response.Dispose();
+        Assert.Equal(1, await host.Schema.Seasons.CountAsync());
         await Send(a, HttpMethod.Post, "/api/seasons", status: 409);
         await Send(a, HttpMethod.Put, "/api/seasons/1/end", new { endsOn = today.AddDays(-1) }, 400);
+        await Send(a, HttpMethod.Put, "/api/seasons/1/end", new { endsOn = DateOnly.MaxValue }, 400);
+        await Send(a, HttpMethod.Put, "/api/seasons/1/end", new { endsOn = "2030-02-30" }, 400);
         await Send(a, HttpMethod.Put, "/api/seasons/1/end", new { endsOn = today.AddDays(1) });
         await Send(a, HttpMethod.Put, "/api/seasons/1/end", new { endsOn = today });
         var midnight = new DateTimeOffset(today.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(-3));
         host.Clock.Advance(midnight - host.Clock.GetUtcNow() - TimeSpan.FromSeconds(1));
         Assert.Equal(1, (await Send(a, HttpMethod.Get, "/api/seasons/current"))["season"]!["id"]!.GetValue<int>());
-        async Task<string> Queue(string rhythm)
-        {
-            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm });
-            var paired = await Send(b, HttpMethod.Post, "/api/lobby/queue", new { rhythm });
-            return "/api/matches/" + paired["matchId"]!.GetValue<string>();
-        }
+        Task<string> Queue(string rhythm) => Pair(a, b, rhythm);
 
         var path = await Queue("3+2");
         var first = await Send(b, HttpMethod.Post, path + "/resign");
@@ -293,8 +293,8 @@ public sealed class OnlineGameTests
         foreach (var reply in replies) reply.Dispose();
         var separate = await host.Schema.Ratings.AsNoTracking().SingleAsync(r => r.UserId == user.Id && r.Category == "Rápidas");
         Assert.Equal(1, separate.Games);
-        Assert.Equal(980, separate.Mmr);
-        var crossing = await Queue("5+0");
+        Assert.Equal(740, separate.Mmr);
+        var crossing = await InvitePair(a, b, "5+0");
         host.Clock.Advance(TimeSpan.FromMilliseconds(1001));
         var next = await Send(a, HttpMethod.Post, crossing + "/resign");
         Assert.Equal(2, next["rating"]!["season"]!.GetValue<int>());
@@ -639,7 +639,7 @@ public sealed class OnlineGameTests
         var abandoned = await Send(white, HttpMethod.Get, path);
         Assert.Equal("white", abandoned["result"]!.GetValue<string>());
         Assert.Equal("Abandono por desconexão", abandoned["reason"]!.GetValue<string>());
-        Assert.Equal(965, (await host.Schema.Ratings.AsNoTracking().SingleAsync(r => r.UserId == abandoned["blackId"]!.GetValue<string>())).Mmr);
+        Assert.Equal(725, (await host.Schema.Ratings.AsNoTracking().SingleAsync(r => r.UserId == abandoned["blackId"]!.GetValue<string>())).Mmr);
         Assert.True((await Send(black, HttpMethod.Get, path))["rating"]!["abandoned"]!.GetValue<bool>());
         Assert.False(abandoned["rating"]!["abandoned"]!.GetValue<bool>());
         Assert.Equal(90_000, abandoned["blackMs"]!.GetValue<long>());

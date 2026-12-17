@@ -24,3 +24,47 @@ D = dama; P = pedra. Cores intercambiáveis. A contagem começa **depois** do la
 **Limites:** as reivindicações de empate com planilha e árbitro são substituídas pela contagem automática. O módulo não julga conduta, quedas de seta, abandono ou empate por acordo, nem implementa finais de outros regulamentos ou análise teórica de posições.
 
 **Verificação independente** (na raiz do repositório da API, SDK .NET 10): `dotnet run --project .\tests\Monteverso.Checkers.Tests\Checkers.Tests.csproj -c Release`. É um executável sem NuGet externo, banco, API ou navegador.
+
+## Competição online
+
+As regras abaixo pertencem à **integração de Damas**, fora do motor de lances. Para o cálculo de MMR, PDL, séries, ranking e temporadas, consulte o [regulamento geral de rating](../../../../Monteverso.Ratings/docs/Regras.md).
+
+### Ritmos e categorias de rating
+
+Em `M+I`, cada lado começa com `M` minutos e recebe `I` segundos após concluir uma jogada. Para classificar o ritmo, [Damas](../Rhythm.cs) estima a duração **por jogador** com 40 incrementos, seguindo o [critério de categorias de tempo do Chess.com](https://support.chess.com/en/articles/8705367-why-are-there-different-ratings-in-live-chess):
+
+```text
+Tempo estimado em segundos = minutos iniciais × 60 + incremento em segundos × 40
+```
+
+Os 40 incrementos são uma estimativa para escolher a categoria, não um limite de lances. A duração real da partida nunca troca o rating utilizado.
+
+| Categoria | Critério | Ritmos disponíveis e tempo estimado |
+|---|---|---|
+| Bullet | Com relógio, menos de 180 s | Nenhum ritmo disponível atualmente. |
+| Blitz | De 180 s inclusive a menos de 600 s | 3+0 (180 s), 3+2 (260 s), 5+0 (300 s), 5+3 (420 s) |
+| Rápidas | A partir de 600 s inclusive | 10+0 (600 s), 10+5 (800 s) |
+| Clássicas | Sem relógio | Sem limite (`sem-limite`) |
+
+O caso sem relógio é identificado antes de comparar as faixas: **Sem limite não é Bullet**. Há um rating por categoria, não por combinação de minutos e incremento. Por exemplo, quatro partidas em 3+0 e uma em 5+3 completam a mesma MD5 de Blitz. A primeira partida em 10+0 inicia outra MD5, a de Rápidas.
+
+A fila pública, porém, requer o **mesmo ritmo exato**. Duas pessoas em 3+0 e 5+3 compartilham a classificação Blitz, mas não são pareadas entre si nessas filas. Entre os candidatos compatíveis, o lobby aplica o [pareamento por MMR](../../../../Monteverso.Ratings/docs/Regras.md#6-pareamento-por-mmr).
+
+### Resultado e abandono
+
+A [integração competitiva](../CheckersRatings.cs) usa a categoria do ritmo salvo na partida, independentemente da cor do jogador. Vitória e derrota correspondem ao primeiro e segundo lugares. No empate, ambos ficam em primeiro com resultado de empate. Fila, convite e revanche valem igualmente quando há temporada ativa.
+
+| Encerramento | Tratamento competitivo |
+|---|---|
+| Vitória pelas regras do tabuleiro, rendição ou tempo esgotado | Uma vitória e uma derrota comum, sem multa. |
+| Empate automático ou por acordo | Empate para os dois participantes. |
+| Abandono por desconexão | Vitória comum para o adversário e derrota com multa somente para quem abandonou. |
+
+- Com relógio, há **5 segundos de carência** antes de começar a contagem do primeiro lance das brancas. A regra também vale em revanche. Sem limite não há carência de relógio.
+- A tolerância por desconexão é de **60 segundos na vez do jogador**. A contagem parte do mais recente entre o início da vez e a desconexão. Se caiu enquanto o outro jogava, esse intervalo anterior não é descontado da tolerância da sua vez.
+- Reconectar antes do prazo permite continuar, desde que o relógio não tenha acabado. Com 59,999 segundos de ausência na vez, ainda há tempo; ao completar 60 segundos, o prazo venceu. Uma reconexão tardia não anula um prazo vencido só porque o servidor ainda não o processou.
+- Vale o primeiro prazo a vencer. Se o relógio acabar **antes ou exatamente junto** com a tolerância, a derrota é por tempo, sem multa de abandono. Se a tolerância expirar primeiro, é abandono. A regra de abandono também vale em **Sem limite**, mesmo que a mesa não volte a ser aberta.
+- Confirmar a desistência é rendição. Apenas fechar a aba não equivale a render-se nem pausa a partida.
+- Uma revanche aceita dentro da janela de **10 minutos** cria outra partida, com cores invertidas. O resultado anterior não é substituído.
+
+Referências: [prazos](../../../Platform/Matches/MatchRules.cs), [resolução da partida](../../../Platform/Matches/Application/MatchService.cs) e [testes de prazo e virada](../../../../../tests/Monteverso.IntegrationTests/RatingDeadlineTests.cs).

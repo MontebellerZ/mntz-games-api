@@ -440,6 +440,9 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                     b.Property<int?>("PreviousTier")
                         .HasColumnType("int");
 
+                    b.Property<DateTimeOffset?>("RankedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<bool>("RetryAdvantage")
                         .HasColumnType("bit");
 
@@ -470,6 +473,29 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                     b.HasIndex("SeasonId", "Game", "Category", "Tier", "Points");
 
                     b.ToTable("Ratings");
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Ratings.RatingCenter", b =>
+                {
+                    b.Property<string>("Game")
+                        .HasMaxLength(48)
+                        .HasColumnType("nvarchar(48)");
+
+                    b.Property<string>("Category")
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<int>("SeasonId")
+                        .HasColumnType("int");
+
+                    b.Property<double>("Mmr")
+                        .HasColumnType("float");
+
+                    b.HasKey("Game", "Category", "SeasonId");
+
+                    b.HasIndex("SeasonId");
+
+                    b.ToTable("RatingCenters");
                 });
 
             modelBuilder.Entity("Monteverso.Platform.Ratings.Season", b =>
@@ -583,6 +609,15 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                     b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
                         .WithMany()
                         .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Ratings.RatingCenter", b =>
+                {
+                    b.HasOne("Monteverso.Platform.Ratings.Season", null)
+                        .WithMany()
+                        .HasForeignKey("SeasonId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });
