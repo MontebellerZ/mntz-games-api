@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Monteverso.Games;
+using Monteverso.Games.Checkers;
 using Monteverso.Games.Checkers.Domain;
 using static Monteverso.Games.Checkers.Domain.CheckersEngine;
 
@@ -22,7 +24,12 @@ var cases = new (string Name, Action Run)[]
     ("Contagem do final começa na posição estabelecida", EnteringEnding),
     ("Mudança de material não reinicia final tabelado", ContinuingEnding),
     ("Domínio da grande diagonal em ambas as cores", LongDiagonal),
-    ("Playouts determinísticos, simetria e persistência", Playouts)
+    ("Playouts determinísticos, simetria e persistência", Playouts),
+    ("CheckersGame: definição, modos e categorias", GameDefinition),
+    ("CheckersGame: vez, trajetória e ação malformada", GameTurns),
+    ("CheckersGame: vitória, empate e tempo esgotado", GameEnds),
+    ("CheckersGame: lances legais só para quem joga", GameView),
+    ("CheckersGame: estado legado convertido continua jogável", LegacyState)
 };
 int failed = 0;
 foreach (var (name, run) in cases)
@@ -268,4 +275,129 @@ static void Playouts()
         }
         Moves(s);
     }
+}
+
+static IGame Damas() => new CheckersGame();
+static GameContext<string> Turn(string state, int seat, string mode = "3+0") =>
+    new(state, Damas().Info.Mode(mode)!, seat, 2, [0, 1], new FirstRandom());
+static string Encode(CheckersState position, string moves = "[]") =>
+    $$"""{"Position":{{JsonSerializer.Serialize(position)}},"Moves":{{moves}}}""";
+static JsonElement Act(string json) => JsonDocument.Parse(json).RootElement;
+static GameRuleException Refused(Action act)
+{
+    try { act(); }
+    catch (GameRuleException ex) { return ex; }
+    throw new Exception("action accepted");
+}
+static CheckersView See(string state, int? seat, bool finished = false)
+{
+    var game = Damas();
+    var awaiting = JsonSerializer.Deserialize<CheckersMatch>(state)!.Position.WhiteToMove ? 0 : 1;
+    return (CheckersView)game.View(new GameSight<string>(state, game.Info.Mode("3+0")!, seat, 2, [awaiting], finished));
+}
+static void Results(GameEnd? end, string reason, params (int Place, GameOutcome Outcome)[] seats)
+{
+    Expect(end is not null && end.Reason == reason, $"expected end '{reason}', got '{end?.Reason}'");
+    Expect(end!.Seats.Select(s => (s.Place, s.Outcome)).SequenceEqual(seats), "seat results");
+}
+static void GameDefinition()
+{
+    var info = Damas().Info;
+    Expect(info.Id == "damas" && info.Name == "Damas" && info.AgreedDraws, "identity");
+    Expect(info.Problems().Count == 0, string.Join("; ", info.Problems()));
+    Expect(info.ReconnectWindow == TimeSpan.FromSeconds(60) && info.FirstTurnGrace == TimeSpan.FromSeconds(5), "presence rules");
+    var modes = info.Modes.Select(m => $"{m.Id}|{m.Name}|{m.RatingCategory}|{m.Clock?.Initial.TotalSeconds}|{m.Clock?.Increment.TotalSeconds}");
+    Expect(modes.SequenceEqual([
+        "3+0|3 + 0|Blitz|180|0", "3+2|3 + 2|Blitz|180|2", "5+0|5 + 0|Blitz|300|0", "5+3|5 + 3|Blitz|300|3",
+        "10+0|10 + 0|Rápidas|600|0", "10+5|10 + 5|Rápidas|600|5", "sem-limite|Sem limite|Clássicas||"]), string.Join(", ", modes));
+    Expect(info.Modes.All(m => (m.MinSeats, m.MaxSeats, m.QueueSeats) == (2, 2, 2)), "duels only");
+    Expect(info.RatingCategories.SequenceEqual(["Bullet", "Blitz", "Rápidas", "Clássicas"]), "categories");
+    static string Of(int seconds, int increment) =>
+        CheckersGame.Category(new TimeControl(TimeSpan.FromSeconds(seconds), TimeSpan.FromSeconds(increment)));
+    Expect(Of(179, 0) == "Bullet" && Of(60, 2) == "Bullet" && Of(100, 2) == "Blitz" && Of(180, 0) == "Blitz", "bullet/blitz boundary");
+    Expect(Of(599, 0) == "Blitz" && Of(600, 0) == "Rápidas" && Of(400, 5) == "Rápidas", "blitz/rápidas boundary");
+}
+static void GameTurns()
+{
+    var game = Damas();
+    var start = game.Start(new GameStart(game.Info.Mode("3+0")!, 2, new FirstRandom()));
+    Expect(start.End is null && start.Awaiting.SequenceEqual([0]) && start.Timers is null, "white starts");
+    var wrongTurn = Refused(() => game.Act(Turn(start.State, 1), Act("""{"path":[17,24]}""")));
+    Expect(wrongTurn.Conflict && wrongTurn.Message == "Aguarde a sua vez.", "black waits");
+    foreach (var bad in new[] { """{"path":[40,33,26]}""", """{"path":[40]}""", """{"path":[40,40,40,40,40,40,40,40,40,40,40,40,40,40]}""" })
+    {
+        var refused = Refused(() => game.Act(Turn(start.State, 0), Act(bad)));
+        Expect(!refused.Conflict && refused.Message == "Trajetória inválida ou captura incompleta.", $"rejects {bad}");
+    }
+    foreach (var malformed in new[] { "{}", """{"path":null}""", """{"path":"a3-b4"}""", "[]", "7" })
+    {
+        var refused = Refused(() => game.Act(Turn(start.State, 0), Act(malformed)));
+        Expect(!refused.Conflict && refused.Message == "Jogada inválida.", $"malformed {malformed}");
+    }
+    var quiet = game.Act(Turn(start.State, 0), Act($$"""{"path":[{{Square("a3")}},{{Square("b4")}}]}"""));
+    Expect(quiet.End is null && quiet.Awaiting.SequenceEqual([1]), "black to move");
+    var moves = JsonSerializer.Deserialize<CheckersMatch>(quiet.State)!.Moves;
+    Expect(moves.Count == 1 && !moves[0].Capture && Key(moves[0].Path) == Key(Path("a3-b4")), "quiet move recorded");
+    var capture = game.Act(Turn(Encode(Pos(false, "wc3", "wa1", "bd4")), 1), Act($$"""{"path":{{JsonSerializer.Serialize(Path("d4-b2"))}}}"""));
+    var captured = JsonSerializer.Deserialize<CheckersMatch>(capture.State)!;
+    Expect(captured.Moves.Single().Capture && captured.Position.Board[Square("c3")] == '.', "black capture recorded");
+}
+static void GameEnds()
+{
+    var game = Damas();
+    var win = game.Act(Turn(Encode(Pos(true, "wc3", "bd4")), 0), Act($$"""{"path":{{JsonSerializer.Serialize(Path("c3-e5"))}}}"""));
+    Expect(win.Awaiting.Count == 0, "nobody awaited after the end");
+    Results(win.End, "Adversário sem lance legal", (1, GameOutcome.Win), (2, GameOutcome.Loss));
+    var blackWin = game.Act(Turn(Encode(Pos(false, "wc3", "bd4", "bb6")), 1), Act($$"""{"path":{{JsonSerializer.Serialize(Path("d4-b2"))}}}"""));
+    Results(blackWin.End, "Adversário sem lance legal", (2, GameOutcome.Loss), (1, GameOutcome.Win));
+    var draw = game.Act(Turn(Encode(Pos(true, "Wa1", "wb6", "Bh6") with { EndingPlies = 9 }), 0),
+        Act($$"""{"path":{{JsonSerializer.Serialize(Path("b6-c7"))}}}"""));
+    Results(draw.End, "Empate pelo regulamento", (1, GameOutcome.Draw), (1, GameOutcome.Draw));
+    var start = game.Start(new GameStart(game.Info.Mode("3+0")!, 2, new FirstRandom()));
+    Results(game.Timeout(Turn(start.State, 0)).End, "Tempo esgotado", (2, GameOutcome.Loss), (1, GameOutcome.Win));
+    var afterMove = game.Act(Turn(start.State, 0), Act($$"""{"path":{{JsonSerializer.Serialize(Path("a3-b4"))}}}"""));
+    Results(game.Timeout(Turn(afterMove.State, 1)).End, "Tempo esgotado", (1, GameOutcome.Win), (2, GameOutcome.Loss));
+    try
+    {
+        game.Leave(Turn(start.State, 0));
+        throw new Exception("duels never continue after a seat leaves");
+    }
+    catch (NotSupportedException) { }
+}
+static void GameView()
+{
+    var state = Damas().Start(new GameStart(Damas().Info.Mode("sem-limite")!, 2, new FirstRandom())).State;
+    var white = See(state, 0);
+    Expect(white.WhiteToMove && white.Board == Initial().Board && white.Moves.Count == 0, "position");
+    Expect(white.LegalMoves.Select(Key).Order().SequenceEqual(LegalMoves(Initial()).Select(Key).Order()), "white sees its moves");
+    Expect(See(state, 1).LegalMoves.Count == 0, "black does not see white's moves");
+    Expect(See(state, null).LegalMoves.Count == 0, "spectator sees no moves");
+    Expect(See(state, 0, finished: true).LegalMoves.Count == 0, "finished match has no moves");
+    var json = JsonSerializer.Serialize(Damas().View(new GameSight<string>(state, Damas().Info.Mode("3+0")!, 0, 2, [0], false)),
+        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    Expect(json.StartsWith("""{"board":""") && json.Contains("\"whiteToMove\":true") && json.Contains("\"legalMoves\":[[") &&
+        json.EndsWith("\"moves\":[]}"), json);
+}
+static void LegacyState()
+{
+    // Shape produced by the MultiplayerGames migration: CONCAT('{"Position":', StateJson, ',"Moves":', MovesJson, '}').
+    var position = Apply(Initial(), Path("a3-b4"));
+    var legacy = $$"""{"Position":{{JsonSerializer.Serialize(position)}},"Moves":[{"Path":{{JsonSerializer.Serialize(Path("a3-b4"))}},"Capture":false}]}""";
+    var view = See(legacy, 1);
+    Expect(!view.WhiteToMove && view.Moves.Single().Path.SequenceEqual(Path("a3-b4")) && view.LegalMoves.Count > 0, "legacy view");
+    var next = Damas().Act(Turn(legacy, 1), Act($$"""{"path":{{JsonSerializer.Serialize(LegalMoves(position)[0])}}}"""));
+    var stored = JsonDocument.Parse(next.State).RootElement;
+    Expect(stored.GetProperty("Moves").GetArrayLength() == 2 && stored.GetProperty("Position").GetProperty("WhiteToMove").GetBoolean(),
+        "state keeps PascalCase members");
+    var replayed = Apply(position, LegalMoves(position)[0]);
+    var restored = JsonSerializer.Deserialize<CheckersMatch>(next.State)!.Position;
+    Expect(restored.Board == replayed.Board && restored.WhiteToMove == replayed.WhiteToMove &&
+        restored.QuietKingPlies == replayed.QuietKingPlies && restored.EndingPlies == replayed.EndingPlies &&
+        restored.PriorPositions.SequenceEqual(replayed.PriorPositions), "round trip keeps the draw counters");
+    Expect(Result(restored) is null, "still playing");
+}
+
+sealed class FirstRandom : IGameRandom
+{
+    public int Next(int maxExclusive) => 0;
 }

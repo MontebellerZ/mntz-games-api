@@ -287,37 +287,111 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                     b.ToTable("AspNetUsers", (string)null);
                 });
 
+            modelBuilder.Entity("Monteverso.Platform.Lobby.LobbyRoom", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Capacity")
+                        .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("CheckDeadline")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(48)
+                        .HasColumnType("nvarchar(48)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Game")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("HostId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<bool>("Public")
+                        .HasColumnType("bit");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CheckDeadline")
+                        .HasFilter("[CheckDeadline] IS NOT NULL");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("HostId");
+
+                    b.HasIndex("Game", "Public", "CreatedAt");
+
+                    b.ToTable("Rooms");
+                });
+
             modelBuilder.Entity("Monteverso.Platform.Lobby.LobbyTicket", b =>
                 {
                     b.Property<string>("UserId")
                         .HasColumnType("nvarchar(450)");
 
-                    b.Property<DateTimeOffset>("CreatedAt")
-                        .HasColumnType("datetimeoffset");
-
                     b.Property<DateTimeOffset>("ExpiresAt")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<string>("InviteCode")
-                        .HasMaxLength(48)
-                        .HasColumnType("nvarchar(48)");
-
-                    b.Property<string>("Rhythm")
+                    b.Property<string>("Game")
                         .IsRequired()
-                        .HasMaxLength(12)
-                        .HasColumnType("nvarchar(12)");
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
+
+                    b.Property<DateTimeOffset>("QueuedAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.HasKey("UserId");
 
                     b.HasIndex("ExpiresAt");
 
-                    b.HasIndex("InviteCode")
-                        .IsUnique()
-                        .HasFilter("[InviteCode] IS NOT NULL");
-
-                    b.HasIndex("Rhythm", "CreatedAt");
+                    b.HasIndex("Game", "Mode", "QueuedAt");
 
                     b.ToTable("Tickets");
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Lobby.RoomMember", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset>("JoinedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<bool>("Ready")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid>("RoomId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("UserId");
+
+                    b.HasIndex("ExpiresAt");
+
+                    b.HasIndex("RoomId");
+
+                    b.ToTable("RoomMembers");
                 });
 
             modelBuilder.Entity("Monteverso.Platform.Matches.Match", b =>
@@ -326,56 +400,41 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("BlackId")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(450)");
+                    b.Property<string>("Category")
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
 
-                    b.Property<long>("BlackMs")
-                        .HasColumnType("bigint");
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<DateTimeOffset?>("Deadline")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<string>("DrawDeclinedBy")
-                        .HasMaxLength(8)
-                        .HasColumnType("nvarchar(8)");
-
-                    b.Property<string>("DrawOfferedBy")
-                        .HasMaxLength(8)
-                        .HasColumnType("nvarchar(8)");
+                    b.Property<int?>("DeadlineSeat")
+                        .HasColumnType("int");
 
                     b.Property<DateTimeOffset?>("FinishedAt")
                         .HasColumnType("datetimeoffset");
 
-                    b.Property<string>("MovesJson")
+                    b.Property<string>("Game")
                         .IsRequired()
-                        .HasColumnType("nvarchar(max)");
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
 
-                    b.Property<string>("RatingJson")
-                        .HasColumnType("nvarchar(max)");
+                    b.Property<string>("Mode")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("nvarchar(24)");
 
                     b.Property<string>("Reason")
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
-
-                    b.Property<string>("RematchBy")
-                        .HasMaxLength(8)
-                        .HasColumnType("nvarchar(8)");
 
                     b.Property<bool>("RematchDeclined")
                         .HasColumnType("bit");
 
                     b.Property<Guid?>("RematchId")
                         .HasColumnType("uniqueidentifier");
-
-                    b.Property<string>("Result")
-                        .HasMaxLength(8)
-                        .HasColumnType("nvarchar(8)");
-
-                    b.Property<string>("Rhythm")
-                        .IsRequired()
-                        .HasMaxLength(12)
-                        .HasColumnType("nvarchar(12)");
 
                     b.Property<string>("StateJson")
                         .IsRequired()
@@ -388,26 +447,64 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                         .IsConcurrencyToken()
                         .HasColumnType("int");
 
-                    b.Property<string>("WhiteId")
-                        .IsRequired()
-                        .HasColumnType("nvarchar(450)");
-
-                    b.Property<long>("WhiteMs")
-                        .HasColumnType("bigint");
-
-                    b.Property<bool>("WhiteToMove")
-                        .HasColumnType("bit");
-
                     b.HasKey("Id");
 
                     b.HasIndex("Deadline")
                         .HasFilter("[Deadline] IS NOT NULL");
 
-                    b.HasIndex("BlackId", "FinishedAt");
-
-                    b.HasIndex("WhiteId", "FinishedAt");
+                    b.HasIndex("Game", "Category", "Deadline");
 
                     b.ToTable("Matches");
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Matches.MatchSeat", b =>
+                {
+                    b.Property<Guid>("MatchId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Seat")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("Abandoned")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("AwaitedSince")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<long?>("ClockMs")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("DrawDeclined")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("DrawOffered")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTimeOffset?>("LeftAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(8)
+                        .HasColumnType("nvarchar(8)");
+
+                    b.Property<int?>("Place")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RatingJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<bool>("Rematch")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("MatchId", "Seat");
+
+                    b.HasIndex("UserId", "LeftAt");
+
+                    b.ToTable("MatchSeats");
                 });
 
             modelBuilder.Entity("Monteverso.Platform.Ratings.PlayerRating", b =>
@@ -574,6 +671,14 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Monteverso.Platform.Lobby.LobbyRoom", b =>
+                {
+                    b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("HostId")
+                        .OnDelete(DeleteBehavior.NoAction);
+                });
+
             modelBuilder.Entity("Monteverso.Platform.Lobby.LobbyTicket", b =>
                 {
                     b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
@@ -583,17 +688,32 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                         .IsRequired();
                 });
 
-            modelBuilder.Entity("Monteverso.Platform.Matches.Match", b =>
+            modelBuilder.Entity("Monteverso.Platform.Lobby.RoomMember", b =>
                 {
-                    b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
-                        .WithMany()
-                        .HasForeignKey("BlackId")
-                        .OnDelete(DeleteBehavior.NoAction)
+                    b.HasOne("Monteverso.Platform.Lobby.LobbyRoom", null)
+                        .WithMany("Members")
+                        .HasForeignKey("RoomId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
                         .WithMany()
-                        .HasForeignKey("WhiteId")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Matches.MatchSeat", b =>
+                {
+                    b.HasOne("Monteverso.Platform.Matches.Match", null)
+                        .WithMany("Seats")
+                        .HasForeignKey("MatchId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });
@@ -620,6 +740,16 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                         .HasForeignKey("SeasonId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Lobby.LobbyRoom", b =>
+                {
+                    b.Navigation("Members");
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Matches.Match", b =>
+                {
+                    b.Navigation("Seats");
                 });
 #pragma warning restore 612, 618
         }

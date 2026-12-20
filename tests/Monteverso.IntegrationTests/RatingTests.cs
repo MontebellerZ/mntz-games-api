@@ -17,8 +17,8 @@ public sealed partial class RatingTests
     [InlineData(10, 0, "Rápidas")]
     [InlineData(60, 0, "Rápidas")]
     [InlineData(0, 0, "Clássicas")]
-    public void UsesFortyIncrements(int minutes, int increment, string expected) =>
-        Assert.Equal(expected, new Rhythm("test", minutes, increment).Category);
+    public void UsesFortyIncrements(int minutes, int increment, string expected) => Assert.Equal(expected,
+        CheckersGame.Category(minutes == 0 ? null : new(TimeSpan.FromMinutes(minutes), TimeSpan.FromSeconds(increment))));
 
     [Fact]
     public void PairwiseEloUsesPreMatchRatingsAndAppliesPenaltiesAfterK()

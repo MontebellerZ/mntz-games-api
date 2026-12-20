@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Accounts;
+using Monteverso.Platform.Games;
 using Monteverso.Platform.Matches.Application;
 
 namespace Monteverso.Platform.Players;
@@ -12,7 +13,7 @@ namespace Monteverso.Platform.Players;
 public sealed record PlayerProfile(string Id, string Name, string? AvatarUrl, string? BannerUrl);
 
 [ApiController, Authorize, Route("api/players/{id}")]
-public sealed class PlayersController(AppDbContext db) : ControllerBase
+public sealed class PlayersController(AppDbContext db, GameCatalog catalog) : ControllerBase
 {
     [HttpGet]
     [EndpointSummary("Returns the public profile of a player.")]
@@ -30,6 +31,6 @@ public sealed class PlayersController(AppDbContext db) : ControllerBase
     public async Task<ActionResult<HistoryPageResponse>> History(string id, [FromQuery] HistoryQuery query, CancellationToken ct)
     {
         if (!await db.Users.AnyAsync(user => user.Id == id, ct)) return NotFound();
-        return Ok(await MatchHistory.PageFor(db, id, User.FindFirstValue(ClaimTypes.NameIdentifier)!, query, ct));
+        return Ok(await MatchHistory.Page(db, catalog, id, User.FindFirstValue(ClaimTypes.NameIdentifier)!, query, ct));
     }
 }

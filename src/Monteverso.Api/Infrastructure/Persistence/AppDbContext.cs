@@ -10,7 +10,10 @@ namespace Monteverso.Infrastructure.Persistence;
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : IdentityDbContext<AppUser>(options)
 {
     public DbSet<LobbyTicket> Tickets => Set<LobbyTicket>();
+    public DbSet<LobbyRoom> Rooms => Set<LobbyRoom>();
+    public DbSet<RoomMember> RoomMembers => Set<RoomMember>();
     public DbSet<Match> Matches => Set<Match>();
+    public DbSet<MatchSeat> MatchSeats => Set<MatchSeat>();
     public DbSet<Season> Seasons => Set<Season>();
     public DbSet<PlayerRating> Ratings => Set<PlayerRating>();
     public DbSet<RatingCenter> RatingCenters => Set<RatingCenter>();
@@ -54,24 +57,40 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         var ticket = builder.Entity<LobbyTicket>();
         ticket.HasKey(t => t.UserId);
         ticket.HasOne<AppUser>().WithMany().HasForeignKey(t => t.UserId);
-        ticket.Property(t => t.Rhythm).HasMaxLength(12);
-        ticket.Property(t => t.InviteCode).HasMaxLength(48);
-        ticket.HasIndex(t => t.InviteCode).IsUnique().HasFilter("[InviteCode] IS NOT NULL");
-        ticket.HasIndex(t => new { t.Rhythm, t.CreatedAt });
+        ticket.Property(t => t.Game).HasMaxLength(32);
+        ticket.Property(t => t.Mode).HasMaxLength(24);
+        ticket.HasIndex(t => new { t.Game, t.Mode, t.QueuedAt });
         ticket.HasIndex(t => t.ExpiresAt);
 
+        var room = builder.Entity<LobbyRoom>();
+        room.Property(r => r.Code).HasMaxLength(48);
+        room.HasIndex(r => r.Code).IsUnique();
+        room.Property(r => r.Game).HasMaxLength(32);
+        room.Property(r => r.Mode).HasMaxLength(24);
+        room.HasOne<AppUser>().WithMany().HasForeignKey(r => r.HostId).OnDelete(DeleteBehavior.NoAction);
+        room.HasIndex(r => new { r.Game, r.Public, r.CreatedAt });
+        room.HasIndex(r => r.CheckDeadline).HasFilter("[CheckDeadline] IS NOT NULL");
+        room.HasMany(r => r.Members).WithOne().HasForeignKey(m => m.RoomId).OnDelete(DeleteBehavior.Cascade);
+
+        var member = builder.Entity<RoomMember>();
+        member.HasKey(m => m.UserId);
+        member.HasOne<AppUser>().WithMany().HasForeignKey(m => m.UserId).OnDelete(DeleteBehavior.NoAction);
+        member.HasIndex(m => m.ExpiresAt);
+
         var match = builder.Entity<Match>();
-        match.HasOne<AppUser>().WithMany().HasForeignKey(m => m.WhiteId).OnDelete(DeleteBehavior.NoAction);
-        match.HasOne<AppUser>().WithMany().HasForeignKey(m => m.BlackId).OnDelete(DeleteBehavior.NoAction);
-        match.HasIndex(m => new { m.WhiteId, m.FinishedAt });
-        match.HasIndex(m => new { m.BlackId, m.FinishedAt });
-        match.HasIndex(m => m.Deadline).HasFilter("[Deadline] IS NOT NULL");
-        match.Property(m => m.Rhythm).HasMaxLength(12);
-        match.Property(m => m.Result).HasMaxLength(8);
-        match.Property(m => m.DrawOfferedBy).HasMaxLength(8);
-        match.Property(m => m.DrawDeclinedBy).HasMaxLength(8);
-        match.Property(m => m.RematchBy).HasMaxLength(8);
+        match.Property(m => m.Game).HasMaxLength(32);
+        match.Property(m => m.Mode).HasMaxLength(24);
+        match.Property(m => m.Category).HasMaxLength(24);
         match.Property(m => m.Reason).HasMaxLength(100);
         match.Property(m => m.Version).IsConcurrencyToken();
+        match.HasIndex(m => m.Deadline).HasFilter("[Deadline] IS NOT NULL");
+        match.HasIndex(m => new { m.Game, m.Category, m.Deadline });
+        match.HasMany(m => m.Seats).WithOne().HasForeignKey(s => s.MatchId).OnDelete(DeleteBehavior.Cascade);
+
+        var seat = builder.Entity<MatchSeat>();
+        seat.HasKey(s => new { s.MatchId, s.Seat });
+        seat.HasOne<AppUser>().WithMany().HasForeignKey(s => s.UserId).OnDelete(DeleteBehavior.NoAction);
+        seat.HasIndex(s => new { s.UserId, s.LeftAt });
+        seat.Property(s => s.Outcome).HasConversion<string>().HasMaxLength(8);
     }
 }

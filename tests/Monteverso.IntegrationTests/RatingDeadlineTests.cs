@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Monteverso.Games;
 using Monteverso.Platform.Ratings;
 using Xunit;
 
@@ -22,23 +23,28 @@ public sealed partial class OnlineGameTests
         db.Ratings.AddRange(SeedRank(alice, 10, 50, category: "Clássicas"), SeedRank(beto, 10, 50, category: "Clássicas"));
         await db.SaveChangesAsync();
         var path = await Pair(a, b, "sem-limite");
-        var whiteId = await db.Matches.Select(m => m.WhiteId).SingleAsync();
+        var whiteId = await White(db, path);
         var white = whiteId == alice ? a : b;
         if (polling)
         {
             host.Clock.Advance(TimeSpan.FromSeconds(10));
             var view = await Send(white, HttpMethod.Get, path);
-            Assert.Null(view["abandonMs"]);
-            Assert.True(view["whiteOnline"]!.GetValue<bool>());
+            Assert.Null(view["seats"]![0]!["abandonMs"]);
+            Assert.True(view["seats"]![0]!["online"]!.GetValue<bool>());
         }
         Assert.Equal(deadline, await db.Matches.Select(m => m.Deadline).SingleAsync());
         host.Clock.Advance(TimeSpan.FromSeconds(61));
         using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         while (!await db.Matches.AnyAsync(m => m.FinishedAt != null, wait.Token))
             await Task.Delay(100, wait.Token);
-        var ended = await db.Matches.AsNoTracking().SingleAsync();
-        Assert.Equal(("black", "Abandono por desconexão", deadline, 1), (ended.Result, ended.Reason, ended.FinishedAt, ended.Version));
-        Assert.Null(ended.Deadline);
+        var ended = await db.Matches.AsNoTracking().Include(m => m.Seats).SingleAsync();
+        Assert.Equal(("Abandono por desconexão", deadline, 1), (ended.Reason, ended.FinishedAt, ended.Version));
+        Assert.True(ended.Deadline is null && ended.DeadlineSeat is null);
+        var (gone, kept) = (ended.Seats.Single(s => s.Seat == 0), ended.Seats.Single(s => s.Seat == 1));
+        Assert.Equal((2, GameOutcome.Loss, true), (gone.Place, gone.Outcome, gone.Abandoned));
+        Assert.Equal(deadline, gone.LeftAt);
+        Assert.Equal((1, GameOutcome.Win, false), (kept.Place, kept.Outcome, kept.Abandoned));
+        Assert.Null(kept.LeftAt);
         var read = await Send(white, HttpMethod.Get, path);
         var result = read["rating"]!;
         Assert.Equal(1, result["season"]!.GetValue<int>());
@@ -51,7 +57,7 @@ public sealed partial class OnlineGameTests
         Assert.Equal((21, 970d, 18), (loser.Games, loser.Mmr, loser.Points));
         Assert.Equal((21, 1015d, 68), (winner.Games, winner.Mmr, winner.Points));
         Assert.All(rows, r => Assert.Equal(deadline, r.RankedAt));
-        Assert.Empty((await Send(a, HttpMethod.Get, "/api/ranking?category=Cl%C3%A1ssicas"))["items"]!.AsArray());
+        Assert.Empty((await Send(a, HttpMethod.Get, $"/api/games/{Damas}/ranking?category=Cl%C3%A1ssicas"))["items"]!.AsArray());
     }
 
     [Theory]
@@ -68,17 +74,18 @@ public sealed partial class OnlineGameTests
         db.Ratings.AddRange(SeedRank(alice, 10, 50), SeedRank(beto, 10, 50));
         await db.SaveChangesAsync();
         var path = await Pair(a, b);
-        var whiteId = await db.Matches.Select(m => m.WhiteId).SingleAsync();
+        var whiteId = await White(db, path);
         var white = whiteId == alice ? a : b;
         var black = white == a ? b : a;
         var initial = await Send(black, HttpMethod.Get, path);
-        Assert.Equal(65000, initial["abandonMs"]!.GetValue<int>());
+        Assert.Equal(65000, initial["seats"]![0]!["abandonMs"]!.GetValue<int>());
+        Assert.Null(initial["seats"]![1]!["abandonMs"]);
         host.Clock.Advance(TimeSpan.FromMilliseconds(5000 + elapsed));
         var read = await Send(white, HttpMethod.Get, path);
-        Assert.Equal(abandoned, read["result"] != null);
+        Assert.Equal(abandoned, read["finishedAt"] != null);
         if (!abandoned)
         {
-            Assert.Null(read["abandonMs"]);
+            Assert.Null(read["seats"]![0]!["abandonMs"]);
             host.Clock.Advance(TimeSpan.FromMilliseconds(2));
             read = await Send(white, HttpMethod.Post, path + "/resign");
         }
@@ -101,9 +108,10 @@ public sealed partial class OnlineGameTests
         db.Ratings.AddRange(SeedRank(alice, 10, 50), SeedRank(beto, 10, 50));
         await db.SaveChangesAsync();
         var path = await Pair(a, b);
-        var table = await db.Matches.SingleAsync();
-        table.WhiteMs = remaining;
-        table.Deadline = table.TurnStartedAt.AddMilliseconds(remaining);
+        var table = await db.Matches.Include(m => m.Seats).SingleAsync();
+        var (white, black) = (table.Seats.Single(s => s.Seat == 0), table.Seats.Single(s => s.Seat == 1));
+        white.ClockMs = remaining;
+        (table.Deadline, table.DeadlineSeat) = (table.TurnStartedAt.AddMilliseconds(remaining), 0);
         await db.SaveChangesAsync();
         host.Clock.Advance(TimeSpan.FromSeconds(70));
         var responses = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
@@ -113,10 +121,11 @@ public sealed partial class OnlineGameTests
             Assert.Equal("Tempo esgotado", view["reason"]!.GetValue<string>());
             Assert.Equal(1, view["version"]!.GetValue<int>());
             Assert.False(view["rating"]!["abandoned"]!.GetValue<bool>());
-            Assert.Equal(view["side"]!.GetValue<string>() == "white" ? -22 : 18, view["rating"]!["pdlChange"]!.GetValue<int>());
+            Assert.Equal(view["seat"]!.GetValue<int>() == 0 ? -22 : 18, view["rating"]!["pdlChange"]!.GetValue<int>());
+            Assert.Equal(("loss", 0L), (view["seats"]![0]!["outcome"]!.GetValue<string>(), view["seats"]![0]!["clockMs"]!.GetValue<long>()));
         }
         var rows = await db.Ratings.AsNoTracking().ToDictionaryAsync(r => r.UserId);
-        Assert.Equal((21, 985d, 28), (rows[table.WhiteId].Games, rows[table.WhiteId].Mmr, rows[table.WhiteId].Points));
-        Assert.Equal((21, 1015d, 68), (rows[table.BlackId].Games, rows[table.BlackId].Mmr, rows[table.BlackId].Points));
+        Assert.Equal((21, 985d, 28), (rows[white.UserId].Games, rows[white.UserId].Mmr, rows[white.UserId].Points));
+        Assert.Equal((21, 1015d, 68), (rows[black.UserId].Games, rows[black.UserId].Mmr, rows[black.UserId].Points));
     }
 }

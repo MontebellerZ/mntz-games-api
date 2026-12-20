@@ -59,7 +59,7 @@ Também são independentes a patente, o MMR, os PDL, as proteções, o placar e 
 ## 2. Quando uma partida conta
 
 1. A plataforma usa o **instante oficial de encerramento** para determinar a temporada. Antes da primeira temporada não há pontuação nem consumo das 20 partidas.
-2. Durante uma temporada, as partidas competitivas encerradas contam igualmente, sejam de fila pública, convite ou revanche. Repetir o adversário não reduz o peso do resultado. Entrar na fila, receber um convite ou iniciar uma partida não conta.
+2. Durante uma temporada, as partidas competitivas encerradas contam igualmente, sejam de fila pública, sala ou revanche. Repetir o adversário não reduz o peso do resultado. Entrar na fila, entrar em uma sala ou iniciar uma partida não conta.
 3. O jogo fornece o resultado final de cada participante. Vitória, empate, derrota e derrota por abandono contam **uma partida por participante**, inclusive durante séries.
 4. O sistema lê os estados anteriores de todos, calcula a mesa uma única vez e grava os novos estados junto com o resultado. Consultar novamente uma partida encerrada não pontua de novo.
 
@@ -218,7 +218,7 @@ O contrato opera por participante. Não há um cálculo separado de força de eq
 
 ## 6. Pareamento por MMR
 
-A fila é responsabilidade do lobby. O motor de rating não cria mesas. A integração primeiro identifica os candidatos compatíveis, excluindo o próprio jogador, convites privados e reservas vencidas.
+A fila é responsabilidade do lobby. O motor de rating não cria mesas. A integração primeiro identifica os candidatos compatíveis, excluindo o próprio jogador, quem já aguarda a confirmação de outra mesa e reservas vencidas. Salas, públicas ou por link, não passam pela fila.
 
 - **Antes da primeira temporada:** entre os candidatos compatíveis, vale a ordem de chegada.
 - **Com temporada ativa:** o lobby consulta o MMR daquele rating, incluindo os resets pendentes. A estreia usa 800. Uma MD5 incompleta não impede o pareamento.
@@ -871,6 +871,8 @@ var vencedor = resultados["a"];
 var perdedor = resultados["b"];
 ```
 
+Na próxima partida da mesma temporada, usar os estados retornados e `RatingGames = 1` para ambos, não os estados iniciais. Em uma nova temporada, primeiro aplicar `NextSeason(centros)` ao último estado, com os centros em ordem cronológica. Não aplicar o reset novamente a um estado que já pertence à temporada atual.
+
 | Saída                                              | `vencedor` | `perdedor` |
 | --------------------------------------------------- | -----------: | -----------: |
 | `State.Mmr`                                       |          860 |          740 |
@@ -878,8 +880,6 @@ var perdedor = resultados["b"];
 | `State.Placed`                                    |    `false` |    `false` |
 | `State.League`, `State.Division`, `State.Pdl` |     `null` |     `null` |
 | `PdlChange`                                       |     `null` |     `null` |
-
-Na próxima partida da mesma temporada, usar os estados retornados e `RatingGames = 1` para ambos, não os estados iniciais. Em uma nova temporada, primeiro aplicar `NextSeason(centros)` ao último estado, com os centros em ordem cronológica. Não aplicar o reset novamente a um estado que já pertence à temporada atual.
 
 ### 21.3. Estado, entradas e saídas
 

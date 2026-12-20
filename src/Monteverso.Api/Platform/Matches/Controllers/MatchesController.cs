@@ -1,21 +1,22 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Matches.Application;
 
 namespace Monteverso.Platform.Matches.Controllers;
 
 [ApiController, Authorize, Route("api/matches")]
-public sealed class MatchesController(MatchService matches, AppDbContext db) : ControllerBase
+public sealed class MatchesController(MatchService matches) : ControllerBase
 {
     string Player => User.FindFirstValue(ClaimTypes.NameIdentifier)!;
 
     [HttpGet("{id:guid}")]
+    [EndpointSummary("The table as the player sees it. Finished matches are public.")]
     public Task<MatchView> Get(Guid id, CancellationToken ct) => matches.Read(id, Player, ct);
 
-    [HttpPost("{id:guid}/moves")]
-    public Task<MatchView> Move(Guid id, MoveCommand command, CancellationToken ct) => matches.Move(id, Player, command, ct);
+    [HttpPost("{id:guid}/actions")]
+    [EndpointSummary("Sends an action to the game. Its shape is defined by the game.")]
+    public Task<MatchView> Act(Guid id, ActionCommand command, CancellationToken ct) => matches.Act(id, Player, command, ct);
 
     [HttpPost("{id:guid}/resign")]
     public Task<MatchView> Resign(Guid id, CancellationToken ct) => matches.Resign(id, Player, ct);
@@ -31,7 +32,4 @@ public sealed class MatchesController(MatchService matches, AppDbContext db) : C
 
     [HttpPost("{id:guid}/rematch/decline")]
     public Task<MatchView> DeclineRematch(Guid id, CancellationToken ct) => matches.DeclineRematch(id, Player, ct);
-
-    [HttpGet("history")]
-    public Task<IReadOnlyList<HistoryEntry>> History(CancellationToken ct) => MatchHistory.For(db, Player, ct);
 }

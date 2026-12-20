@@ -5,10 +5,12 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Monteverso.Games;
 using Monteverso.Games.Checkers;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform;
 using Monteverso.Platform.Accounts;
+using Monteverso.Platform.Games;
 using Monteverso.Platform.Lobby.Application;
 using Monteverso.Platform.Matches.Application;
 using Monteverso.Platform.Realtime;
@@ -54,11 +56,15 @@ builder.Services.ConfigureApplicationCookie(o => {
 });
 builder.Services.AddAccountModule();
 builder.Services.AddSingleton(TimeProvider.System);
+// Games: the only place that knows the concrete implementations. Every other component depends on IGame.
+builder.Services.AddSingleton<IGame, CheckersGame>();
+builder.Services.AddSingleton<GameCatalog>();
+builder.Services.AddSingleton<IGameRandom, SystemGameRandom>();
 builder.Services.AddScoped<LobbyService>();
 builder.Services.AddScoped<MatchService>();
+builder.Services.AddScoped<MatchRatings>();
 builder.Services.AddScoped<ISeasons, Seasons>();
 builder.Services.AddScoped<IRatingService, RatingService>();
-builder.Services.AddScoped<CheckersRatings>();
 builder.Services.AddSingleton<MatchNotifier>();
 builder.Services.AddSingleton<PresenceTracker>();
 builder.Services.AddHostedService<DeadlineWorker>();
@@ -76,6 +82,8 @@ builder.Services.AddRateLimiter(o => {
 builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 64 * 1024);
 
 var app = builder.Build();
+// Fail at startup, not on the first request, when a registered game is inconsistent.
+app.Services.GetRequiredService<GameCatalog>();
 // The documented reverse proxy connects over loopback. Do not trust forwarding
 // headers from arbitrary networks (rate limits use the resolved client address).
 app.UseForwardedHeaders(new ForwardedHeadersOptions {

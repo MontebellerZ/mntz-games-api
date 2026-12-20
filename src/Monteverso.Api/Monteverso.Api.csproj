@@ -19,5 +19,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Monteverso.Ratings\Monteverso.Ratings.csproj" />
+    <ProjectReference Include="..\Monteverso.Games.Abstractions\Monteverso.Games.Abstractions.csproj" />
+    <!-- Concrete games are referenced only by the composition root (Program.cs). -->
+    <ProjectReference Include="..\Monteverso.Games.Checkers\Monteverso.Games.Checkers.csproj" />
   </ItemGroup>
 </Project>

@@ -1,6 +1,7 @@
 @baseUrl = http://localhost:5080
 @session = COOKIE_LOCAL
 @playerId = ID_DO_JOGADOR
+@game = damas
 @seasonId = 1
 @endsOn = 2030-01-31
 
@@ -21,10 +22,10 @@ Content-Type: application/json
 
 { "endsOn": "{{endsOn}}" }
 
-### Progresso público
-GET {{baseUrl}}/api/players/{{playerId}}/ratings
+### Progresso público em cada categoria do jogo (404 para jogo desconhecido)
+GET {{baseUrl}}/api/players/{{playerId}}/ratings/{{game}}
 Cookie: monteverso.session={{session}}
 
-### Classificação da temporada
-GET {{baseUrl}}/api/ranking?category=Blitz&page=1
+### Classificação da temporada (sem category, a primeira categoria do jogo)
+GET {{baseUrl}}/api/games/{{game}}/ranking?category=Blitz&page=1
 Cookie: monteverso.session={{session}}

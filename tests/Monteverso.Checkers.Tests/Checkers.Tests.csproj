@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\src\Monteverso.Api\Games\Checkers\Domain\*.cs" Link="Domain\%(Filename)%(Extension)" />
+    <ProjectReference Include="..\..\src\Monteverso.Games.Checkers\Monteverso.Games.Checkers.csproj" />
   </ItemGroup>
 </Project>

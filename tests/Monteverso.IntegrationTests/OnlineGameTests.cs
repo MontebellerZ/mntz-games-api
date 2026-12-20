@@ -87,7 +87,8 @@ public sealed partial class OnlineGameTests
         public AppDbContext Schema => Scratch.Context;
         public WebApplicationFactory<AppDbContext>? Factory { get; private set; }
 
-        public static async Task<TestHost> StartAsync()
+        /// <param name="configure">Extra registrations applied last, such as test games or a deterministic <c>IGameRandom</c>.</param>
+        public static async Task<TestHost> StartAsync(Action<IServiceCollection>? configure = null)
         {
             var host = new TestHost
             {
@@ -112,6 +113,7 @@ public sealed partial class OnlineGameTests
                         s.RemoveAll<TimeProvider>();
                         s.AddSingleton<TimeProvider>(host.Clock);
                         s.AddDataProtection().UseEphemeralDataProtectionProvider();
+                        configure?.Invoke(s);
                     });
                 });
                 host.Factory.UseKestrel(options => options.Listen(IPAddress.Loopback, 0));
@@ -225,7 +227,8 @@ public sealed partial class OnlineGameTests
         await SignUp(host, a, "Alice");
         await SignUp(host, b, "Beto");
         var user = await host.Schema.Users.AsNoTracking().SingleAsync(u => u.DisplayName == "Alice");
-        var profile = $"/api/players/{user.Id}/ratings";
+        var profile = $"/api/players/{user.Id}/ratings/{Damas}";
+        const string ranking = $"/api/games/{Damas}/ranking";
         Assert.Null((await Send(a, HttpMethod.Get, profile))["season"]);
         await Send(b, HttpMethod.Post, "/api/seasons", status: 403);
         await Send(b, HttpMethod.Put, "/api/seasons/1/end", new { endsOn = "2030-01-01" }, 403);
@@ -253,13 +256,13 @@ public sealed partial class OnlineGameTests
         var midnight = new DateTimeOffset(today.AddDays(1).ToDateTime(TimeOnly.MinValue), TimeSpan.FromHours(-3));
         host.Clock.Advance(midnight - host.Clock.GetUtcNow() - TimeSpan.FromSeconds(1));
         Assert.Equal(1, (await Send(a, HttpMethod.Get, "/api/seasons/current"))["season"]!["id"]!.GetValue<int>());
-        Task<string> Queue(string rhythm) => Pair(a, b, rhythm);
+        Task<string> Queue(string mode) => Pair(a, b, mode);
 
         var path = await Queue("3+2");
         var first = await Send(b, HttpMethod.Post, path + "/resign");
         Assert.Null(first["rating"]!["rank"]!["league"]);
         Assert.Null(first["rating"]!["pdlChange"]);
-        Assert.Empty((await Send(a, HttpMethod.Get, "/api/ranking"))["items"]!.AsArray());
+        Assert.Empty((await Send(a, HttpMethod.Get, ranking))["items"]!.AsArray());
         await Send(a, HttpMethod.Post, path + "/rematch");
         var accepted = await Send(b, HttpMethod.Post, path + "/rematch");
         var second = "/api/matches/" + accepted["rematchId"]!.GetValue<string>();
@@ -275,10 +278,14 @@ public sealed partial class OnlineGameTests
         var blitz = placed["ranks"]!.AsArray().Single(r => r!["category"]!.GetValue<string>() == "Blitz")!;
         Assert.Equal(10, blitz["pdl"]!.GetValue<int>());
         Assert.Equal(5, blitz["games"]!.GetValue<int>());
-        var board = await Send(a, HttpMethod.Get, "/api/ranking?category=Blitz&page=1");
+        var board = await Send(a, HttpMethod.Get, ranking + "?category=Blitz&page=1");
         Assert.Equal(2, board["items"]!.AsArray().Count);
+        Assert.Equal(["Bullet", "Blitz", "Rápidas", "Clássicas"], board["categories"]!.AsArray().Select(c => c!.GetValue<string>()));
         Assert.DoesNotContain("mmr", board.ToJsonString(), StringComparison.OrdinalIgnoreCase);
-        Assert.Empty((await Send(a, HttpMethod.Get, "/api/ranking?category=Bullet"))["items"]!.AsArray());
+        Assert.Empty((await Send(a, HttpMethod.Get, ranking + "?category=Bullet"))["items"]!.AsArray());
+        await Send(a, HttpMethod.Get, ranking + "?category=Xadrez", status: 400);
+        await Send(a, HttpMethod.Get, "/api/games/xadrez/ranking", status: 404);
+        await Send(a, HttpMethod.Get, $"/api/players/{user.Id}/ratings/xadrez", status: 404);
         var sixth = await Queue("5+3");
         var result = await Send(b, HttpMethod.Post, sixth + "/resign");
         Assert.Equal(-10, result["rating"]!["pdlChange"]!.GetValue<int>());
@@ -294,12 +301,12 @@ public sealed partial class OnlineGameTests
         var separate = await host.Schema.Ratings.AsNoTracking().SingleAsync(r => r.UserId == user.Id && r.Category == "Rápidas");
         Assert.Equal(1, separate.Games);
         Assert.Equal(740, separate.Mmr);
-        var crossing = await InvitePair(a, b, "5+0");
+        var crossing = await RoomPair(a, b, "5+0");
         host.Clock.Advance(TimeSpan.FromMilliseconds(1001));
         var next = await Send(a, HttpMethod.Post, crossing + "/resign");
         Assert.Equal(2, next["rating"]!["season"]!.GetValue<int>());
         Assert.Null(next["rating"]!["rank"]!["pdl"]);
-        Assert.Empty((await Send(b, HttpMethod.Get, "/api/ranking"))["items"]!.AsArray());
+        Assert.Empty((await Send(b, HttpMethod.Get, ranking))["items"]!.AsArray());
         var current = await host.Schema.Ratings.SingleAsync(r => r.UserId == user.Id && r.SeasonId == 2 && r.Category == "Blitz");
         Assert.Equal(prior.Tier, current.PreviousTier);
         Assert.Equal(1, current.Games);
@@ -320,27 +327,43 @@ public sealed partial class OnlineGameTests
         var users = await host.Schema.Users.ToDictionaryAsync(u => u.DisplayName, u => u.Id);
         host.Schema.Seasons.Add(new Season { Id = 1, StartsAt = host.Clock.GetUtcNow() });
         foreach (var (name, mmr) in new[] { ("Alice", 700), ("Beto", 1300), ("Cris", 1290) })
-            host.Schema.Ratings.Add(new PlayerRating { UserId = users[name], Game = "Damas", Category = "Blitz",
+            host.Schema.Ratings.Add(new PlayerRating { UserId = users[name], Game = Damas, Category = "Blitz",
                 SeasonId = 1, Games = 20, Tier = 11, Points = 50, Mmr = mmr });
         await host.Schema.SaveChangesAsync();
-        var queue = new { rhythm = "5+0" };
+        var queue = new { game = Damas, mode = "5+0" };
         await Send(a, HttpMethod.Post, "/api/lobby/queue", queue);
-        Assert.Null((await Send(b, HttpMethod.Post, "/api/lobby/queue", queue))["matchId"]);
-        var pair = await Send(c, HttpMethod.Post, "/api/lobby/queue", queue);
-        var path = "/api/matches/" + pair["matchId"]!.GetValue<string>();
+        Assert.Null((await Send(b, HttpMethod.Post, "/api/lobby/queue", queue))["room"]);
+        var proposal = (await Send(c, HttpMethod.Post, "/api/lobby/queue", queue))["room"]!;
+        Assert.True(proposal["proposal"]!.GetValue<bool>());
+        // Proposals never reveal who the other players are before the match starts.
+        Assert.Equal((2, 0), (proposal["count"]!.GetValue<int>(), proposal["members"]!.AsArray().Count));
+        Assert.Null((await Send(a, HttpMethod.Get, "/api/lobby"))["room"]);
+        await Send(b, HttpMethod.Post, "/api/lobby/ready");
+        var path = Started(await Send(c, HttpMethod.Post, "/api/lobby/ready"));
         var result = await Send(b, HttpMethod.Post, path + "/resign");
         Assert.False(result["rating"]!["abandoned"]!.GetValue<bool>());
         Assert.Null((await Send(a, HttpMethod.Get, path))["rating"]);
-        Assert.Null((await Send(b, HttpMethod.Post, "/api/lobby/queue", queue))["matchId"]);
+        Assert.Null((await Send(b, HttpMethod.Post, "/api/lobby/queue", queue))["room"]);
         host.Clock.Advance(TimeSpan.FromSeconds(60));
         foreach (var client in new[] { a, b }) await Send(client, HttpMethod.Post, "/api/lobby/presence", status: 204);
+        Assert.Null((await Send(a, HttpMethod.Get, "/api/lobby"))["room"]);
         host.Clock.Advance(TimeSpan.FromSeconds(31));
         await Send(b, HttpMethod.Post, "/api/lobby/presence", status: 204);
-        Assert.NotNull((await Send(a, HttpMethod.Get, "/api/lobby"))["matchId"]);
+        Assert.True((await Send(a, HttpMethod.Get, "/api/lobby"))["room"]!["proposal"]!.GetValue<bool>());
+    }
+
+    static bool AllOnline(JsonNode view) => view["seats"]!.AsArray().All(s => s!["online"]!.GetValue<bool>());
+
+    static async Task Finished(AppDbContext db, string path)
+    {
+        var id = MatchId(path);
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!await db.Matches.AnyAsync(m => m.Id == id && m.FinishedAt != null, limit.Token))
+            await Task.Delay(100, limit.Token);
     }
 
     [Fact]
-    public async Task AccountsPairingInvitesAndAuthoritativeMatch()
+    public async Task AccountsPairingRoomsAndAuthoritativeMatch()
     {
         await using var host = await TestHost.StartAsync();
         var (clock, schema) = (host.Clock, host.Schema);
@@ -352,87 +375,138 @@ public sealed partial class OnlineGameTests
             await Send(a, HttpMethod.Get, "/api/health");
             await Send(a, HttpMethod.Get, "/api/lobby", status: 401);
             using (var anonymous = host.Factory!.CreateClient())
+            {
                 await Send(anonymous, HttpMethod.Post, "/api/accounts/logout", status: 403);
+                // The catalog is public: it lists every registered game with its modes.
+                var damas = Assert.Single((await Send(anonymous, HttpMethod.Get, "/api/games")).AsArray())!;
+                Assert.Equal((Damas, "Damas", "Ritmo", true), (damas["id"]!.GetValue<string>(), damas["name"]!.GetValue<string>(),
+                    damas["modeLabel"]!.GetValue<string>(), damas["agreedDraws"]!.GetValue<bool>()));
+                var modes = damas["modes"]!.AsArray();
+                Assert.Equal(["3+0", "3+2", "5+0", "5+3", "10+0", "10+5", "sem-limite"], modes.Select(m => m!["id"]!.GetValue<string>()));
+                Assert.All(modes, m => Assert.Equal((2, 2, 2),
+                    (m!["minSeats"]!.GetValue<int>(), m["maxSeats"]!.GetValue<int>(), m["queueSeats"]!.GetValue<int>())));
+                var blitz = modes.Single(m => m!["id"]!.GetValue<string>() == "3+2")!;
+                Assert.Equal(("3 + 2", "Blitz", 180_000L, 2_000L), (blitz["name"]!.GetValue<string>(), blitz["category"]!.GetValue<string>(),
+                    blitz["clock"]!["initialMs"]!.GetValue<long>(), blitz["clock"]!["incrementMs"]!.GetValue<long>()));
+                var untimed = modes.Single(m => m!["id"]!.GetValue<string>() == "sem-limite")!;
+                Assert.Null(untimed["clock"]);
+                Assert.Equal("Clássicas", untimed["category"]!.GetValue<string>());
+            }
             var cookie = await SignUp(host, a, "Alice");
             var betoCookie = await SignUp(host, b, "Beto");
             var crisCookie = await SignUp(host, c, "Cris");
+            var ids = await schema.Users.ToDictionaryAsync(u => u.DisplayName, u => u.Id);
+            var (aliceId, betoId) = (ids["Alice"], ids["Beto"]);
             using var ws = await Connect(a, cookie);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var wsBuffer = new byte[2048];
-            var lobby = await Send(a, HttpMethod.Get, "/api/lobby");
-            Assert.Equal(7, lobby["rhythms"]!.AsArray().Count);
-            Assert.Null(lobby["lastRhythm"]);
-            Assert.Contains(lobby["rhythms"]!.AsArray(), item => item!["id"]!.GetValue<string>() == "sem-limite");
-            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "1+0" }, 400);
-            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "1+1" }, 400);
-            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "8+9" }, 400);
-            Assert.Null((await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "3+2" }))["lastRhythm"]);
+            Assert.Null((await Send(a, HttpMethod.Get, "/api/lobby"))["last"]);
+            foreach (var (game, mode) in new[] { (Damas, "1+0"), (Damas, "1+1"), (Damas, "8+9"), ("xadrez", "5+0") })
+                await Send(a, HttpMethod.Post, "/api/lobby/queue", new { game, mode }, 400);
+            var queued = await Send(a, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "3+2" });
+            Assert.Equal((Damas, "3+2"), (queued["queue"]!["game"]!.GetValue<string>(), queued["queue"]!["mode"]!.GetValue<string>()));
+            Assert.Null(queued["last"]);
+            // Queueing again for the same mode keeps the place; any other choice must cancel first.
+            Assert.Equal(queued["queue"]!["queuedAt"]!.GetValue<DateTimeOffset>(),
+                (await Send(a, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "3+2" }))["queue"]!["queuedAt"]!.GetValue<DateTimeOffset>());
+            Assert.Equal("Cancele sua fila ou convite antes de escolher outro.", (await Send(a, HttpMethod.Post, "/api/lobby/queue",
+                new { game = Damas, mode = "3+0" }, 409))["detail"]!.GetValue<string>());
+            await Send(a, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "3+2", @public = false }, 409);
             await Send(a, HttpMethod.Post, "/api/lobby/presence", status: 204);
-            Assert.Null((await Send(b, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "3+0" }))["matchId"]);
-            await Send(b, HttpMethod.Delete, "/api/lobby/queue");
-            var paired = await Send(b, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "3+2" });
-            Assert.Equal("3+2", paired["lastRhythm"]!.GetValue<string>());
-            Assert.Equal("3+2", (await Send(a, HttpMethod.Get, "/api/lobby"))["lastRhythm"]!.GetValue<string>());
-            Assert.Null((await Send(c, HttpMethod.Get, "/api/lobby"))["lastRhythm"]);
-            var id = paired["matchId"]!.GetValue<string>();
+            Assert.Null((await Send(b, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "3+0" }))["room"]);
+            Assert.Null((await Send(b, HttpMethod.Delete, "/api/lobby/queue"))["queue"]);
+            var proposal = (await Send(b, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "3+2" }))["room"]!;
+            Assert.True(proposal["proposal"]!.GetValue<bool>());
+            Assert.Null(proposal["code"]);
+            Assert.Equal(clock.GetUtcNow() + TimeSpan.FromSeconds(60), proposal["checkDeadline"]!.GetValue<DateTimeOffset>());
+            Assert.Equal((2, 0, false), (proposal["count"]!.GetValue<int>(), proposal["readyCount"]!.GetValue<int>(), proposal["ready"]!.GetValue<bool>()));
+            Assert.Null((await Send(c, HttpMethod.Get, "/api/lobby"))["room"]);
+            await Refused(c, "/api/lobby/ready", "Não há início de partida para confirmar.");
+            var confirmed = await Send(b, HttpMethod.Post, "/api/lobby/ready");
+            Assert.Equal((true, 1), (confirmed["room"]!["ready"]!.GetValue<bool>(), confirmed["room"]!["readyCount"]!.GetValue<int>()));
+            Assert.Null(confirmed["matchId"]);
+            var started = await Send(a, HttpMethod.Post, "/api/lobby/ready");
+            var path = Started(started);
+            var id = MatchId(path).ToString();
+            Assert.Equal((Damas, "3+2"), (started["last"]!["game"]!.GetValue<string>(), started["last"]!["mode"]!.GetValue<string>()));
+            Assert.Equal("3+2", (await Send(b, HttpMethod.Get, "/api/lobby"))["last"]!["mode"]!.GetValue<string>());
+            Assert.Null((await Send(c, HttpMethod.Get, "/api/lobby"))["last"]);
             string signal;
             do
             {
                 var read = await ws.ReceiveAsync(wsBuffer.AsMemory(), timeout.Token);
                 signal = Encoding.UTF8.GetString(wsBuffer, 0, read.Count);
             } while (!signal.Contains("Refresh"));
-            var path = "/api/matches/" + id;
             var snapshot = await Send(a, HttpMethod.Get, path);
-            Assert.Equal(64, snapshot["board"]!.GetValue<string>().Length);
-            var (white, black) = snapshot["side"]!.GetValue<string>() == "white" ? (a, b) : (b, a);
+            Assert.Equal((Damas, "Damas", "3+2", "3 + 2", "Blitz"), (snapshot["game"]!.GetValue<string>(), snapshot["gameName"]!.GetValue<string>(),
+                snapshot["mode"]!.GetValue<string>(), snapshot["modeName"]!.GetValue<string>(), snapshot["category"]!.GetValue<string>()));
+            Assert.Equal(64, snapshot["state"]!["board"]!.GetValue<string>().Length);
+            var seats = snapshot["seats"]!.AsArray();
+            Assert.Equal([0, 1], seats.Select(s => s!["seat"]!.GetValue<int>()));
+            Assert.Equal(new[] { aliceId, betoId }.Order(), seats.Select(s => s!["id"]!.GetValue<string>()).Order());
+            var (white, black) = seats[0]!["id"]!.GetValue<string>() == aliceId ? (a, b) : (b, a);
+            Assert.Equal(white == a ? 0 : 1, snapshot["seat"]!.GetValue<int>());
             var position = await Send(white, HttpMethod.Get, path);
-            var move = position["legalMoves"]![0]!.AsArray().Select(n => n!.GetValue<int>()).ToArray();
+            Assert.Equal((true, false), (position["seats"]![0]!["awaited"]!.GetValue<bool>(), position["seats"]![1]!["awaited"]!.GetValue<bool>()));
+            var move = position["state"]!["legalMoves"]![0]!.AsArray().Select(n => n!.GetValue<int>()).ToArray();
+            Assert.Empty((await Send(black, HttpMethod.Get, path))["state"]!["legalMoves"]!.AsArray());
             await Send(c, HttpMethod.Get, path, status: 404);
-            await Send(black, HttpMethod.Post, path + "/moves", new { path = move, version = 0 }, 409);
-            await Send(white, HttpMethod.Post, path + "/moves", new { path = new[] { 0, 0 }, version = 0 }, 422);
+            Assert.Equal("Aguarde a sua vez.", (await Send(black, HttpMethod.Post, path + "/actions",
+                new { action = new { path = move }, version = 0 }, 409))["detail"]!.GetValue<string>());
+            await Send(white, HttpMethod.Post, path + "/actions", new { action = new { path = new[] { 0, 0 } }, version = 0 }, 422);
+            Assert.Equal("A partida mudou. Atualize a mesa.", (await Send(white, HttpMethod.Post, path + "/actions",
+                new { action = new { path = move }, version = 3 }, 409))["detail"]!.GetValue<string>());
             // 5 s of grace before the first clock starts, then 1 s of thinking.
             clock.Advance(TimeSpan.FromSeconds(6));
-            var requests = Enumerable.Range(0, 2).Select(_ => white.PostAsJsonAsync(path + "/moves", new { path = move, version = 0 }));
+            var requests = Enumerable.Range(0, 2).Select(_ => white.PostAsJsonAsync(path + "/actions", new { action = new { path = move }, version = 0 }));
             var concurrent = await Task.WhenAll(requests);
             Assert.Equal(new[] { 200, 409 }, concurrent.Select(r => (int)r.StatusCode).Order().ToArray());
             foreach (var response in concurrent) response.Dispose();
             var updated = await Send(black, HttpMethod.Get, path);
-            Assert.False(updated["whiteToMove"]!.GetValue<bool>());
-            Assert.Equal(181_000, updated["whiteMs"]!.GetValue<long>());
-            Assert.Equal(180_000, updated["blackMs"]!.GetValue<long>());
-            Assert.NotEqual(position["board"]!.GetValue<string>(), updated["board"]!.GetValue<string>());
-            var history = Assert.Single(updated["moves"]!.AsArray())!;
+            Assert.False(updated["state"]!["whiteToMove"]!.GetValue<bool>());
+            Assert.Equal(1, updated["version"]!.GetValue<int>());
+            Assert.Equal(181_000, updated["seats"]![0]!["clockMs"]!.GetValue<long>());
+            Assert.Equal(180_000, updated["seats"]![1]!["clockMs"]!.GetValue<long>());
+            Assert.True(updated["seats"]![1]!["awaited"]!.GetValue<bool>());
+            Assert.NotEqual(position["state"]!["board"]!.GetValue<string>(), updated["state"]!["board"]!.GetValue<string>());
+            var history = Assert.Single(updated["state"]!["moves"]!.AsArray())!;
             Assert.Equal(move, history["path"]!.AsArray().Select(n => n!.GetValue<int>()));
             Assert.False(history["capture"]!.GetValue<bool>());
-            Assert.Null(updated["score"]);
+            Assert.All(updated["seats"]!.AsArray(), s => Assert.Null(s!["score"]));
             Assert.Equal(id, (await Send(a, HttpMethod.Get, "/api/lobby"))["matchId"]!.GetValue<string>());
-            await Send(a, HttpMethod.Post, path + "/draw");
+            // A seated player can neither queue nor open a room.
+            Assert.Equal("Você já está em uma partida.", (await Send(a, HttpMethod.Post, "/api/lobby/queue",
+                new { game = Damas, mode = "5+0" }, 409))["detail"]!.GetValue<string>());
+            await Send(a, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "5+0", @public = false }, 409);
+            Assert.True(SeatOf(await Send(a, HttpMethod.Post, path + "/draw"), aliceId)["drawOffered"]!.GetValue<bool>());
             var drawn = await Send(b, HttpMethod.Post, path + "/draw");
             Assert.Null(drawn["rating"]);
-            Assert.Equal("draw", drawn["result"]!.GetValue<string>());
-            Assert.Equal(0.5, drawn["score"]!["white"]!.GetValue<double>());
-            Assert.Equal(0.5, drawn["score"]!["black"]!.GetValue<double>());
-            var aliceMatch = Assert.Single((await Send(a, HttpMethod.Get, "/api/matches/history")).AsArray())!;
-            Assert.Equal("Damas", aliceMatch["gameName"]!.GetValue<string>());
-            var aliceId = (await Send(a, HttpMethod.Get, "/api/accounts/me"))["id"]!.GetValue<string>();
-            var betoId = (await Send(b, HttpMethod.Get, "/api/accounts/me"))["id"]!.GetValue<string>();
-            Assert.Equal(new[] { aliceId, betoId }.Order(), new[] { drawn["whiteId"]!.GetValue<string>(), drawn["blackId"]!.GetValue<string>() }.Order());
+            Assert.Equal("Empate por acordo", drawn["reason"]!.GetValue<string>());
+            Assert.All(drawn["seats"]!.AsArray(), s => Assert.Equal(("draw", 1, 0.5),
+                (s!["outcome"]!.GetValue<string>(), s["place"]!.GetValue<int>(), s["score"]!.GetValue<double>())));
+            var aliceMatch = Assert.Single((await Send(a, HttpMethod.Get, $"/api/players/{aliceId}/history"))["items"]!.AsArray())!;
+            Assert.Equal((id, Damas, "Damas", "3+2", "3 + 2", "Blitz", "draw"), (aliceMatch["id"]!.GetValue<string>(),
+                aliceMatch["game"]!.GetValue<string>(), aliceMatch["gameName"]!.GetValue<string>(), aliceMatch["mode"]!.GetValue<string>(),
+                aliceMatch["modeName"]!.GetValue<string>(), aliceMatch["category"]!.GetValue<string>(), aliceMatch["outcome"]!.GetValue<string>()));
             // Any signed-in player can visit another profile and its history, never the email.
             var betoProfile = await Send(c, HttpMethod.Get, "/api/players/" + betoId);
             Assert.Equal("Beto", betoProfile["name"]!.GetValue<string>());
             Assert.Null(betoProfile["email"]);
             var betoHistory = $"/api/players/{betoId}/history";
             var betoMatch = Assert.Single((await Send(c, HttpMethod.Get, betoHistory))["items"]!.AsArray())!;
-            Assert.Equal("Damas", betoMatch["gameName"]!.GetValue<string>());
-            Assert.Equal(aliceId, betoMatch["opponentId"]!.GetValue<string>());
-            Assert.Equal("Alice", betoMatch["opponent"]!.GetValue<string>());
-            Assert.Equal("draw", betoMatch["result"]!.GetValue<string>());
+            Assert.Equal(("Damas", "draw", 1), (betoMatch["gameName"]!.GetValue<string>(), betoMatch["outcome"]!.GetValue<string>(),
+                betoMatch["place"]!.GetValue<int>()));
+            var opponent = Assert.Single(betoMatch["opponents"]!.AsArray())!;
+            Assert.Equal((aliceId, "Alice", "draw", 1, false), (opponent["id"]!.GetValue<string>(), opponent["name"]!.GetValue<string>(),
+                opponent["outcome"]!.GetValue<string>(), opponent["place"]!.GetValue<int>(), opponent["left"]!.GetValue<bool>()));
+            Assert.Equal(1 - betoMatch["seat"]!.GetValue<int>(), opponent["seat"]!.GetValue<int>());
             var watched = await Send(c, HttpMethod.Get, path);
-            Assert.Null(watched["side"]);
-            Assert.Equal(drawn["board"]!.GetValue<string>(), watched["board"]!.GetValue<string>());
-            Assert.Single(watched["moves"]!.AsArray());
-            Assert.Empty(watched["legalMoves"]!.AsArray());
+            Assert.Null(watched["seat"]);
+            Assert.Equal(drawn["state"]!["board"]!.GetValue<string>(), watched["state"]!["board"]!.GetValue<string>());
+            Assert.Single(watched["state"]!["moves"]!.AsArray());
+            Assert.Empty(watched["state"]!["legalMoves"]!.AsArray());
             Assert.False(watched["canRematch"]!.GetValue<bool>());
+            Assert.All(watched["seats"]!.AsArray(), s => Assert.False(s!["online"]!.GetValue<bool>()));
             await Send(c, HttpMethod.Post, path + "/rematch", status: 404);
             await Send(c, HttpMethod.Get, "/api/players/desconhecido", status: 404);
             await Send(c, HttpMethod.Get, "/api/players/desconhecido/history", status: 404);
@@ -441,62 +515,90 @@ public sealed partial class OnlineGameTests
                 await Send(anonymous, HttpMethod.Get, "/api/players/" + betoId, status: 401);
                 await Send(anonymous, HttpMethod.Get, path, status: 401);
             }
-            var invite = await Send(a, HttpMethod.Post, "/api/lobby/invites", new { rhythm = "3+0" });
-            Assert.Equal("3+2", invite["lastRhythm"]!.GetValue<string>());
-            var details = "/api/lobby/invites/" + invite["invite"]!["code"]!.GetValue<string>();
-            var accept = details + "/accept";
+
+            // Private room: only the link finds it; the host starts it and every guest confirms.
+            var created = await Send(a, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "3+0", @public = false });
+            Assert.Equal("3+2", created["last"]!["mode"]!.GetValue<string>());
+            var room = created["room"]!;
+            Assert.Equal((false, true, false, 2, 1, 2), (room["proposal"]!.GetValue<bool>(), room["host"]!.GetValue<bool>(),
+                room["public"]!.GetValue<bool>(), room["capacity"]!.GetValue<int>(), room["count"]!.GetValue<int>(), room["minSeats"]!.GetValue<int>()));
+            var code = room["code"]!.GetValue<string>();
+            Assert.Equal(48, code.Length);
+            Assert.Equal(code, (await Send(a, HttpMethod.Post, "/api/lobby/rooms",
+                new { game = Damas, mode = "3+0", @public = false }))["room"]!["code"]!.GetValue<string>());
+            await Send(a, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "5+0", @public = false }, 409);
+            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "3+0" }, 409);
+            await Send(b, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "3+0", seats = 3, @public = false }, 400);
+            var details = "/api/lobby/rooms/" + code;
             var received = await Send(c, HttpMethod.Get, details);
-            Assert.Equal("Alice", received["host"]!.GetValue<string>());
-            Assert.Equal("3+0", received["rhythm"]!["id"]!.GetValue<string>());
-            Assert.Equal(3, received["rhythm"]!["minutes"]!.GetValue<int>());
-            Assert.False(received["own"]!.GetValue<bool>());
-            Assert.Null(received["code"]);
+            Assert.Equal(("Alice", Damas, "3+0", 2), (received["host"]!.GetValue<string>(), received["game"]!.GetValue<string>(),
+                received["mode"]!.GetValue<string>(), received["capacity"]!.GetValue<int>()));
+            Assert.Equal((false, false, false), (received["own"]!.GetValue<bool>(), received["joined"]!.GetValue<bool>(), received["checking"]!.GetValue<bool>()));
+            Assert.Equal("Alice", Assert.Single(received["members"]!.AsArray())!["name"]!.GetValue<string>());
             Assert.True((await Send(a, HttpMethod.Get, details))["own"]!.GetValue<bool>());
-            await Send(c, HttpMethod.Get, "/api/lobby/invites/desconhecido", status: 410);
-            await Send(a, HttpMethod.Post, accept, status: 409);
-            var race = await Task.WhenAll(b.PostAsync(accept, null), c.PostAsync(accept, null));
-            Assert.Equal(new[] { 200, 410 }, race.Select(r => (int)r.StatusCode).Order().ToArray());
-            await Send(c, HttpMethod.Get, details, status: 410);
+            await Send(c, HttpMethod.Get, "/api/lobby/rooms/desconhecido", status: 410);
+            Assert.Empty((await Send(c, HttpMethod.Get, $"/api/lobby/rooms?game={Damas}")).AsArray());
+            await Refused(a, details + "/join", "Envie o link para outra pessoa.");
+            await Refused(c, "/api/lobby/room/start", "Só o anfitrião pode iniciar a partida.");
+            await Refused(a, "/api/lobby/room/start", "Aguarde mais jogadores para iniciar.");
+            var race = await Task.WhenAll(b.PostAsync(details + "/join", null), c.PostAsync(details + "/join", null));
+            Assert.Equal(new[] { 200, 409 }, race.Select(r => (int)r.StatusCode).Order().ToArray());
             var betoJoined = race[0].IsSuccessStatusCode;
             foreach (var response in race) response.Dispose();
-            var afterInvite = await Send(a, HttpMethod.Get, "/api/lobby");
-            var match2 = afterInvite["matchId"]!.GetValue<string>();
-            Assert.Equal("3+0", afterInvite["lastRhythm"]!.GetValue<string>());
-            Assert.Equal("3+0", (await Send(betoJoined ? b : c, HttpMethod.Get, "/api/lobby"))["lastRhythm"]!.GetValue<string>());
-            using var opponentHub = await Connect(betoJoined ? b : c, betoJoined ? betoCookie : crisCookie);
-            await Until(a, "/api/matches/" + match2, view => view["whiteOnline"]!.GetValue<bool>() && view["blackOnline"]!.GetValue<bool>());
+            var (guest, outsider) = betoJoined ? (b, c) : (c, b);
+            await Refused(outsider, details + "/join", "A sala está cheia.");
+            var joined = (await Send(guest, HttpMethod.Get, "/api/lobby"))["room"]!;
+            Assert.Equal((code, false, 2), (joined["code"]!.GetValue<string>(), joined["host"]!.GetValue<bool>(), joined["count"]!.GetValue<int>()));
+            Assert.Equal(["Alice", betoJoined ? "Beto" : "Cris"], joined["members"]!.AsArray().Select(m => m!["name"]!.GetValue<string>()));
+            var checking = (await Send(a, HttpMethod.Post, "/api/lobby/room/start"))["room"]!;
+            Assert.Equal((true, 1), (checking["ready"]!.GetValue<bool>(), checking["readyCount"]!.GetValue<int>()));
+            Assert.True((await Send(outsider, HttpMethod.Get, details))["checking"]!.GetValue<bool>());
+            var afterInvite = await Send(guest, HttpMethod.Post, "/api/lobby/ready");
+            var match2 = Started(afterInvite);
+            Assert.Equal("3+0", afterInvite["last"]!["mode"]!.GetValue<string>());
+            Assert.Equal(MatchId(match2).ToString(), (await Send(a, HttpMethod.Get, "/api/lobby"))["matchId"]!.GetValue<string>());
+            await Send(outsider, HttpMethod.Get, details, status: 410);
+            using var opponentHub = await Connect(guest, betoJoined ? betoCookie : crisCookie);
+            await Until(a, match2, AllOnline);
             clock.Advance(TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(6));
-            var timedId = Guid.Parse(match2);
-            using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-            {
-                while (!await schema.Matches.AnyAsync(m => m.Id == timedId && m.FinishedAt != null, limit.Token))
-                    await Task.Delay(100, limit.Token);
-            }
-            var expired = await Send(a, HttpMethod.Get, "/api/matches/" + match2);
-            Assert.Equal("black", expired["result"]!.GetValue<string>());
-            Assert.Equal(0, expired["whiteMs"]!.GetValue<long>());
-            var aliceWonTimeout = expired["side"]!.GetValue<string>() == "black";
+            await Finished(schema, match2);
+            var expired = await Send(a, HttpMethod.Get, match2);
+            Assert.Equal("Tempo esgotado", expired["reason"]!.GetValue<string>());
+            Assert.Equal(("loss", 2, 0L), (expired["seats"]![0]!["outcome"]!.GetValue<string>(), expired["seats"]![0]!["place"]!.GetValue<int>(),
+                expired["seats"]![0]!["clockMs"]!.GetValue<long>()));
+            Assert.Equal(("win", 1), (expired["seats"]![1]!["outcome"]!.GetValue<string>(), expired["seats"]![1]!["place"]!.GetValue<int>()));
+            var aliceWonTimeout = expired["seats"]![1]!["id"]!.GetValue<string>() == aliceId;
             var (alicePoints, betoPoints) = (0.5 + (betoJoined && aliceWonTimeout ? 1 : 0), 0.5 + (betoJoined && !aliceWonTimeout ? 1 : 0));
-            Assert.Equal((betoJoined ? 0.5 : 0) + (aliceWonTimeout ? 1 : 0),
-                expired["score"]![expired["side"]!.GetValue<string>()]!.GetValue<double>());
+            Assert.Equal((betoJoined ? 0.5 : 0) + (aliceWonTimeout ? 1 : 0), SeatOf(expired, aliceId)["score"]!.GetValue<double>());
             var both = await Task.WhenAll(
-                Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "5+0" }),
-                Send(b, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "5+0" }));
-            Assert.Contains(both, item => item["matchId"] != null);
-            var match3 = (await Send(a, HttpMethod.Get, "/api/lobby"))["matchId"]!.GetValue<string>();
-            await Send(b, HttpMethod.Post, "/api/matches/" + match3 + "/resign");
-            var resigned = await Send(a, HttpMethod.Get, "/api/matches/" + match3);
-            var aliceSide = resigned["side"]!.GetValue<string>();
-            Assert.Equal(alicePoints + 1, resigned["score"]![aliceSide]!.GetValue<double>());
-            Assert.Equal(betoPoints, resigned["score"]![aliceSide == "white" ? "black" : "white"]!.GetValue<double>());
-            Assert.Equal("5+0", (await Send(a, HttpMethod.Post, "/api/lobby/invites", new { rhythm = "10+5" }))["lastRhythm"]!.GetValue<string>());
-            await Send(a, HttpMethod.Delete, "/api/lobby/invites");
-            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "10+0" });
+                Send(a, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "5+0" }),
+                Send(b, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "5+0" }));
+            Assert.Contains(both, item => item["room"] != null);
+            await Send(a, HttpMethod.Post, "/api/lobby/ready");
+            var match3 = Started(await Send(b, HttpMethod.Post, "/api/lobby/ready"));
+            await Send(b, HttpMethod.Post, match3 + "/resign");
+            var resigned = await Send(a, HttpMethod.Get, match3);
+            Assert.Equal("Desistência", resigned["reason"]!.GetValue<string>());
+            Assert.Equal((true, false), (SeatOf(resigned, betoId)["left"]!.GetValue<bool>(), SeatOf(resigned, betoId)["abandoned"]!.GetValue<bool>()));
+            Assert.Equal(alicePoints + 1, SeatOf(resigned, aliceId)["score"]!.GetValue<double>());
+            Assert.Equal(betoPoints, SeatOf(resigned, betoId)["score"]!.GetValue<double>());
+
+            // Public rooms are listed per game while they gather players.
+            var opened = await Send(a, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "10+5", @public = true });
+            Assert.Equal("5+0", opened["last"]!["mode"]!.GetValue<string>());
+            var listed = Assert.Single((await Send(c, HttpMethod.Get, $"/api/lobby/rooms?game={Damas}")).AsArray())!;
+            Assert.Equal((opened["room"]!["code"]!.GetValue<string>(), "Alice", "10+5", 1, 2), (listed["code"]!.GetValue<string>(),
+                listed["host"]!.GetValue<string>(), listed["mode"]!.GetValue<string>(), listed["count"]!.GetValue<int>(), listed["capacity"]!.GetValue<int>()));
+            Assert.Single((await Send(c, HttpMethod.Get, "/api/lobby/rooms")).AsArray());
+            Assert.Empty((await Send(c, HttpMethod.Get, "/api/lobby/rooms?game=xadrez")).AsArray());
+            Assert.Null((await Send(a, HttpMethod.Delete, "/api/lobby/room"))["room"]);
+            Assert.Empty((await Send(c, HttpMethod.Get, $"/api/lobby/rooms?game={Damas}")).AsArray());
+            await Send(a, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode = "10+0" });
             clock.Advance(TimeSpan.FromMinutes(2));
             Assert.Null((await Send(a, HttpMethod.Get, "/api/lobby"))["queue"]);
-            var longInvite = await Send(a, HttpMethod.Post, "/api/lobby/invites", new { rhythm = "5+3" });
+            var longRoom = await Send(a, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "5+3", @public = false });
             clock.Advance(TimeSpan.FromDays(2));
-            await Send(b, HttpMethod.Post, "/api/lobby/invites/" + longInvite["invite"]!["code"] + "/accept", status: 410);
+            await Send(b, HttpMethod.Post, $"/api/lobby/rooms/{longRoom["room"]!["code"]!.GetValue<string>()}/join", status: 410);
             await Send(a, HttpMethod.Post, "/api/accounts/logout", status: 204);
             await Send(a, HttpMethod.Get, "/api/accounts/me", status: 401);
             const string address = "Alice@example.test";
@@ -506,24 +608,29 @@ public sealed partial class OnlineGameTests
             await Send(a, HttpMethod.Post, "/api/accounts/reset", new { token = reset.Token, password = password + "N" }, 204);
             await Send(a, HttpMethod.Post, "/api/accounts/login", new { email = address, password }, 401);
             await Send(a, HttpMethod.Post, "/api/accounts/login", new { email = address, password = password + "N" });
-            var original = await schema.Matches.AsNoTracking().SingleAsync(m => m.Id == Guid.Parse(id));
+            var original = await schema.Matches.AsNoTracking().Include(m => m.Seats).SingleAsync(m => m.Id == Guid.Parse(id));
             schema.Matches.AddRange(Enumerable.Range(1, 10).Select(n => new Monteverso.Platform.Matches.Match
             {
-                WhiteId = original.WhiteId, BlackId = original.BlackId, StateJson = original.StateJson,
-                Rhythm = original.Rhythm, Result = original.Result, FinishedAt = original.FinishedAt!.Value.AddSeconds(-n)
+                Game = original.Game, Mode = original.Mode, Category = original.Category, StateJson = original.StateJson,
+                CreatedAt = original.CreatedAt, TurnStartedAt = original.TurnStartedAt, Reason = original.Reason,
+                FinishedAt = original.FinishedAt!.Value.AddSeconds(-n),
+                Seats = original.Seats.Select(s => new Monteverso.Platform.Matches.MatchSeat
+                {
+                    Seat = s.Seat, UserId = s.UserId, Place = s.Place, Outcome = s.Outcome
+                }).ToList()
             }));
             await schema.SaveChangesAsync();
             var finishedTogether = await schema.Matches.CountAsync(m => m.FinishedAt != null
-                && ((m.WhiteId == aliceId && m.BlackId == betoId) || (m.WhiteId == betoId && m.BlackId == aliceId)));
-            var first = await Send(a, HttpMethod.Get, betoHistory + "?game=Damas&search=ali&againstMe=true");
-            var second = await Send(a, HttpMethod.Get, betoHistory + "?page=2&game=Damas&search=ali&againstMe=true");
+                && m.Seats.Any(s => s.UserId == aliceId) && m.Seats.Any(s => s.UserId == betoId));
+            var first = await Send(a, HttpMethod.Get, betoHistory + $"?game={Damas}&search=ali&againstMe=true");
+            var second = await Send(a, HttpMethod.Get, betoHistory + $"?page=2&game={Damas}&search=ali&againstMe=true");
             Assert.Equal(10, first["items"]!.AsArray().Count);
             Assert.True(first["hasNext"]!.GetValue<bool>());
             Assert.Equal(finishedTogether - 10, second["items"]!.AsArray().Count);
             Assert.False(second["hasNext"]!.GetValue<bool>());
             Assert.Empty(first["items"]!.AsArray().Select(m => m!["id"]!.GetValue<string>())
                 .Intersect(second["items"]!.AsArray().Select(m => m!["id"]!.GetValue<string>())));
-            foreach (var filter in new[] { "?againstMe=true", "?search=Cris", "?game=Xadrez" })
+            foreach (var filter in new[] { "?againstMe=true", "?search=Cris", "?game=xadrez" })
                 Assert.Empty((await Send(c, HttpMethod.Get, betoHistory + filter))["items"]!.AsArray());
             await Send(c, HttpMethod.Get, betoHistory + "?page=0", status: 400);
             ws.Abort();
@@ -531,43 +638,45 @@ public sealed partial class OnlineGameTests
     }
 
     [Fact]
-    public async Task UntimedRhythmKeepsPlayingWithoutClockOrDeadline()
+    public async Task UntimedModeKeepsPlayingWithoutClockOrDeadline()
     {
         await using var host = await TestHost.StartAsync();
         using var a = host.Client();
         using var b = host.Client();
         var aCookie = await SignUp(host, a, "Alice");
         var bCookie = await SignUp(host, b, "Beto");
+        var alice = await host.Schema.Users.Where(u => u.DisplayName == "Alice").Select(u => u.Id).SingleAsync();
         using var aHub = await Connect(a, aCookie);
         using var bHub = await Connect(b, bCookie);
-        await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "sem-limite" });
-        var paired = await Send(b, HttpMethod.Post, "/api/lobby/queue", new { rhythm = "sem-limite" });
-        Assert.Equal("sem-limite", paired["lastRhythm"]!.GetValue<string>());
-        Assert.Equal("sem-limite", (await Send(a, HttpMethod.Get, "/api/lobby"))["lastRhythm"]!.GetValue<string>());
-        var id = paired["matchId"]!.GetValue<string>();
-        var position = await Send(a, HttpMethod.Get, "/api/matches/" + id);
-        Assert.Equal("sem-limite", position["rhythm"]!.GetValue<string>());
-        Assert.Equal(0, position["whiteMs"]!.GetValue<long>());
-        Assert.Equal(0, position["blackMs"]!.GetValue<long>());
+        var path = await Pair(a, b, "sem-limite");
+        Assert.Equal("sem-limite", (await Send(a, HttpMethod.Get, "/api/lobby"))["last"]!["mode"]!.GetValue<string>());
+        Assert.Equal("sem-limite", (await Send(b, HttpMethod.Get, "/api/lobby"))["last"]!["mode"]!.GetValue<string>());
+        var position = await Send(a, HttpMethod.Get, path);
+        Assert.Equal(("sem-limite", "Sem limite", "Clássicas"), (position["mode"]!.GetValue<string>(),
+            position["modeName"]!.GetValue<string>(), position["category"]!.GetValue<string>()));
+        Assert.All(position["seats"]!.AsArray(), s => Assert.Null(s!["clockMs"]));
         Assert.Equal(0, position["graceMs"]!.GetValue<long>());
-        Assert.Null(await host.Schema.Matches.Where(m => m.Id == Guid.Parse(id)).Select(m => m.Deadline).SingleAsync());
+        var id = MatchId(path);
+        Assert.Null(await host.Schema.Matches.Where(m => m.Id == id).Select(m => m.Deadline).SingleAsync());
 
         host.Clock.Advance(TimeSpan.FromHours(2));
-        var afterWait = await Send(b, HttpMethod.Get, "/api/matches/" + id);
-        Assert.Null(afterWait["result"]);
-        Assert.Equal(0, afterWait["whiteMs"]!.GetValue<long>());
-        Assert.Equal(0, afterWait["blackMs"]!.GetValue<long>());
-        Assert.Null(afterWait["abandonMs"]);
+        var afterWait = await Send(b, HttpMethod.Get, path);
+        Assert.Null(afterWait["finishedAt"]);
+        Assert.All(afterWait["seats"]!.AsArray(), s =>
+        {
+            Assert.Null(s!["clockMs"]);
+            Assert.Null(s["abandonMs"]);
+        });
 
-        var white = position["side"]!.GetValue<string>() == "white" ? a : b;
-        var whitePosition = white == a ? position : await Send(b, HttpMethod.Get, "/api/matches/" + id);
-        var path = whitePosition["legalMoves"]![0]!.AsArray().Select(square => square!.GetValue<int>()).ToArray();
-        var moved = await Send(white, HttpMethod.Post, "/api/matches/" + id + "/moves",
-            new { path, version = whitePosition["version"]!.GetValue<int>() });
-        Assert.Null(moved["result"]);
-        Assert.Equal(0, moved["whiteMs"]!.GetValue<long>());
-        Assert.Equal(0, moved["blackMs"]!.GetValue<long>());
-        Assert.Null(await host.Schema.Matches.Where(m => m.Id == Guid.Parse(id)).Select(m => m.Deadline).SingleAsync());
+        var white = await White(host.Schema, path) == alice ? a : b;
+        var whitePosition = await Send(white, HttpMethod.Get, path);
+        var move = whitePosition["state"]!["legalMoves"]![0]!.AsArray().Select(square => square!.GetValue<int>()).ToArray();
+        var moved = await Send(white, HttpMethod.Post, path + "/actions",
+            new { action = new { path = move }, version = whitePosition["version"]!.GetValue<int>() });
+        Assert.Null(moved["finishedAt"]);
+        Assert.All(moved["seats"]!.AsArray(), s => Assert.Null(s!["clockMs"]));
+        Assert.True(moved["seats"]![1]!["awaited"]!.GetValue<bool>());
+        Assert.Null(await host.Schema.Matches.Where(m => m.Id == id).Select(m => m.Deadline).SingleAsync());
     }
 
     [Fact]
@@ -578,91 +687,94 @@ public sealed partial class OnlineGameTests
         using var a = host.Client();
         using var b = host.Client();
         var cookies = new Dictionary<HttpClient, string> { [a] = await SignUp(host, a, "Alice"), [b] = await SignUp(host, b, "Beto") };
+        var alice = await host.Schema.Users.Where(u => u.DisplayName == "Alice").Select(u => u.Id).SingleAsync();
         host.Schema.Seasons.Add(new Season { Id = 1, StartsAt = clock.GetUtcNow() });
         await host.Schema.SaveChangesAsync();
         using var aliceHub = await Connect(a, cookies[a]);
         using var betoHub = await Connect(b, cookies[b]);
-        var invite = await Send(a, HttpMethod.Post, "/api/lobby/invites", new { rhythm = "3+0" });
-        await Send(b, HttpMethod.Post, "/api/lobby/invites/" + invite["invite"]!["code"]!.GetValue<string>() + "/accept");
-        var id = (await Send(a, HttpMethod.Get, "/api/lobby"))["matchId"]!.GetValue<string>();
-        var path = "/api/matches/" + id;
+        var path = await RoomPair(a, b, "3+0");
 
         // Both tables are open: nobody is at risk, and the first clock waits for the grace period.
-        var opening = await Until(a, path, v => v["whiteOnline"]!.GetValue<bool>() && v["blackOnline"]!.GetValue<bool>());
+        var opening = await Until(a, path, AllOnline);
         Assert.Equal(5000, opening["graceMs"]!.GetValue<long>());
-        Assert.Null(opening["abandonMs"]);
-        Assert.Null(opening["rematchBy"]);
+        Assert.All(opening["seats"]!.AsArray(), s =>
+        {
+            Assert.Null(s!["abandonMs"]);
+            Assert.False(s["rematch"]!.GetValue<bool>());
+        });
         Assert.False(opening["canRematch"]!.GetValue<bool>());
-        var (white, black) = opening["side"]!.GetValue<string>() == "white" ? (a, b) : (b, a);
+        var (white, black) = opening["seats"]![0]!["id"]!.GetValue<string>() == alice ? (a, b) : (b, a);
         var (whiteHub, blackHub) = white == a ? (aliceHub, betoHub) : (betoHub, aliceHub);
-        var (whiteName, blackName) = (opening["whiteName"]!.GetValue<string>(), opening["blackName"]!.GetValue<string>());
+        var (whiteName, blackName) = (opening["seats"]![0]!["name"]!.GetValue<string>(), opening["seats"]![1]!["name"]!.GetValue<string>());
         clock.Advance(TimeSpan.FromSeconds(3));
         var waiting = await Send(white, HttpMethod.Get, path);
         Assert.Equal(2000, waiting["graceMs"]!.GetValue<long>());
-        Assert.Equal(180_000, waiting["whiteMs"]!.GetValue<long>());
+        Assert.Equal(180_000, waiting["seats"]![0]!["clockMs"]!.GetValue<long>());
         clock.Advance(TimeSpan.FromSeconds(4));
         var position = await Send(white, HttpMethod.Get, path);
         Assert.Equal(0, position["graceMs"]!.GetValue<long>());
-        Assert.Equal(178_000, position["whiteMs"]!.GetValue<long>());
+        Assert.Equal(178_000, position["seats"]![0]!["clockMs"]!.GetValue<long>());
 
+        static bool[] Flags(JsonNode view, string flag) => view["seats"]!.AsArray().Select(s => s![flag]!.GetValue<bool>()).ToArray();
         await Refused(black, path + "/draw/decline", "Não há proposta de empate para recusar.");
-        Assert.Equal("white", (await Send(white, HttpMethod.Post, path + "/draw"))["drawOfferedBy"]!.GetValue<string>());
+        Assert.Equal(new[] { true, false }, Flags(await Send(white, HttpMethod.Post, path + "/draw"), "drawOffered"));
         await Refused(white, path + "/draw/decline", "Não há proposta de empate para recusar.");
+        await Refused(white, path + "/draw", "Você já ofereceu empate.");
         var declined = await Send(black, HttpMethod.Post, path + "/draw/decline");
-        Assert.Null(declined["drawOfferedBy"]);
-        Assert.Null(declined["result"]);
-        Assert.Equal("black", declined["drawDeclinedBy"]!.GetValue<string>());
+        Assert.Equal([false, false], Flags(declined, "drawOffered"));
+        Assert.Equal([false, true], Flags(declined, "drawDeclined"));
+        Assert.Null(declined["finishedAt"]);
         await Refused(white, path + "/draw", "Seu adversário recusou o empate. Proponha de novo depois do próximo lance.");
-        var move = position["legalMoves"]![0]!.AsArray().Select(n => n!.GetValue<int>()).ToArray();
-        var moved = await Send(white, HttpMethod.Post, path + "/moves", new { path = move, version = declined["version"]!.GetValue<int>() });
-        Assert.Null(moved["drawDeclinedBy"]);
+        var move = position["state"]!["legalMoves"]![0]!.AsArray().Select(n => n!.GetValue<int>()).ToArray();
+        var moved = await Send(white, HttpMethod.Post, path + "/actions",
+            new { action = new { path = move }, version = declined["version"]!.GetValue<int>() });
+        Assert.Equal([false, false], Flags(moved, "drawDeclined"));
 
         // Black leaves on its own turn: the wait restarts when it comes back and drops again.
         await blackHub.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
-        var gone = await Until(white, path, v => !v["blackOnline"]!.GetValue<bool>());
-        Assert.True(gone["whiteOnline"]!.GetValue<bool>());
-        Assert.Equal(60_000, gone["abandonMs"]!.GetValue<long>());
+        var gone = await Until(white, path, v => !v["seats"]![1]!["online"]!.GetValue<bool>());
+        Assert.True(gone["seats"]![0]!["online"]!.GetValue<bool>());
+        Assert.Null(gone["seats"]![0]!["abandonMs"]);
+        Assert.Equal(60_000, gone["seats"]![1]!["abandonMs"]!.GetValue<long>());
         clock.Advance(TimeSpan.FromSeconds(30));
         using (var back = await Connect(black, cookies[black]))
         {
-            Assert.Null((await Until(white, path, v => v["blackOnline"]!.GetValue<bool>()))["abandonMs"]);
+            Assert.Null((await Until(white, path, v => v["seats"]![1]!["online"]!.GetValue<bool>()))["seats"]![1]!["abandonMs"]);
             await back.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
         }
-        Assert.Equal(60_000, (await Until(white, path, v => !v["blackOnline"]!.GetValue<bool>()))["abandonMs"]!.GetValue<long>());
+        Assert.Equal(60_000, (await Until(white, path, v => !v["seats"]![1]!["online"]!.GetValue<bool>()))["seats"]![1]!["abandonMs"]!.GetValue<long>());
         clock.Advance(TimeSpan.FromSeconds(61));
-        var matchId = Guid.Parse(id);
-        using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10)))
-        {
-            while (!await host.Schema.Matches.AnyAsync(m => m.Id == matchId && m.FinishedAt != null, limit.Token))
-                await Task.Delay(100, limit.Token);
-        }
+        await Finished(host.Schema, path);
         var abandoned = await Send(white, HttpMethod.Get, path);
-        Assert.Equal("white", abandoned["result"]!.GetValue<string>());
+        var (kept, lost) = (abandoned["seats"]![0]!, abandoned["seats"]![1]!);
         Assert.Equal("Abandono por desconexão", abandoned["reason"]!.GetValue<string>());
-        Assert.Equal(725, (await host.Schema.Ratings.AsNoTracking().SingleAsync(r => r.UserId == abandoned["blackId"]!.GetValue<string>())).Mmr);
+        Assert.Equal(("win", 1, false), (kept["outcome"]!.GetValue<string>(), kept["place"]!.GetValue<int>(), kept["left"]!.GetValue<bool>()));
+        Assert.Equal(("loss", 2, true, true), (lost["outcome"]!.GetValue<string>(), lost["place"]!.GetValue<int>(),
+            lost["left"]!.GetValue<bool>(), lost["abandoned"]!.GetValue<bool>()));
+        Assert.Equal(725, (await host.Schema.Ratings.AsNoTracking().SingleAsync(r => r.UserId == lost["id"]!.GetValue<string>())).Mmr);
         Assert.True((await Send(black, HttpMethod.Get, path))["rating"]!["abandoned"]!.GetValue<bool>());
         Assert.False(abandoned["rating"]!["abandoned"]!.GetValue<bool>());
-        Assert.Equal(90_000, abandoned["blackMs"]!.GetValue<long>());
-        Assert.Null(abandoned["abandonMs"]);
+        Assert.Equal(90_000, lost["clockMs"]!.GetValue<long>());
+        Assert.All(abandoned["seats"]!.AsArray(), s => Assert.Null(s!["abandonMs"]));
         Assert.True(abandoned["canRematch"]!.GetValue<bool>());
 
-        // The rematch only starts with both players at the table, and the colors swap.
+        // The rematch only starts with both players at the table, and the seats rotate.
         await Refused(black, path + "/rematch/decline", "Não há pedido de revanche para recusar.");
-        Assert.Equal("white", (await Send(white, HttpMethod.Post, path + "/rematch"))["rematchBy"]!.GetValue<string>());
+        Assert.Equal(new[] { true, false }, Flags(await Send(white, HttpMethod.Post, path + "/rematch"), "rematch"));
         await Refused(white, path + "/rematch", "Você já pediu revanche.");
         await whiteHub.CloseAsync(WebSocketCloseStatus.NormalClosure, null, CancellationToken.None);
-        await Until(black, path, v => !v["whiteOnline"]!.GetValue<bool>());
+        await Until(black, path, v => !v["seats"]![0]!["online"]!.GetValue<bool>());
         await Refused(black, path + "/rematch", "Seu adversário saiu da mesa. A revanche não pode começar agora.");
         await Send(white, HttpMethod.Get, path);
         var accepted = await Send(black, HttpMethod.Post, path + "/rematch");
         var rematchId = accepted["rematchId"]!.GetValue<string>();
-        Assert.Null(accepted["rematchBy"]);
+        Assert.Equal([false, false], Flags(accepted, "rematch"));
         Assert.False(accepted["canRematch"]!.GetValue<bool>());
         Assert.Equal(rematchId, (await Send(a, HttpMethod.Get, "/api/lobby"))["matchId"]!.GetValue<string>());
         await Refused(white, path + "/rematch", "A revanche já começou.");
         var second = "/api/matches/" + rematchId;
         var rematch = await Send(a, HttpMethod.Get, second);
-        Assert.Equal((blackName, whiteName), (rematch["whiteName"]!.GetValue<string>(), rematch["blackName"]!.GetValue<string>()));
+        Assert.Equal((blackName, whiteName), (rematch["seats"]![0]!["name"]!.GetValue<string>(), rematch["seats"]![1]!["name"]!.GetValue<string>()));
         Assert.Equal(5000, rematch["graceMs"]!.GetValue<long>());
         await Refused(a, second + "/rematch", "A partida ainda não terminou.");
 
@@ -673,7 +785,7 @@ public sealed partial class OnlineGameTests
         var refused = await Send(b, HttpMethod.Post, second + "/rematch/decline");
         Assert.True(refused["rematchDeclined"]!.GetValue<bool>());
         Assert.False(refused["canRematch"]!.GetValue<bool>());
-        Assert.Null(refused["rematchBy"]);
+        Assert.Equal([false, false], Flags(refused, "rematch"));
         await Refused(a, second + "/rematch", "A revanche foi recusada.");
     }
 
@@ -787,9 +899,10 @@ public sealed partial class OnlineGameTests
         Assert.Equal("Ana", (await Send(beto, HttpMethod.Post, rename, new { name = "Ana" }))["name"]!.GetValue<string>());
 
         // Everything that shows the name reads it live.
-        var invite = await Send(ana, HttpMethod.Post, "/api/lobby/invites", new { rhythm = "3+0" });
-        var details = await Send(beto, HttpMethod.Get, "/api/lobby/invites/" + invite["invite"]!["code"]!.GetValue<string>());
+        var room = await Send(ana, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode = "3+0", @public = false });
+        var details = await Send(beto, HttpMethod.Get, "/api/lobby/rooms/" + room["room"]!["code"]!.GetValue<string>());
         Assert.Equal("Ana Maria", details["host"]!.GetValue<string>());
+        Assert.Equal("Ana Maria", Assert.Single(details["members"]!.AsArray())!["name"]!.GetValue<string>());
     }
 
     [Fact]

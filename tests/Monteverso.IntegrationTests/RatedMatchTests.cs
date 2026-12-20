@@ -1,8 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
+using Monteverso.Games.Checkers;
 using Monteverso.Games.Checkers.Domain;
+using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Ratings;
 using Xunit;
 
@@ -10,25 +13,51 @@ namespace Monteverso.Integration;
 
 public sealed partial class OnlineGameTests
 {
+    const string Damas = CheckersGame.Id;
+
     static PlayerRating SeedRank(string user, int tier, int points, double mmr = 1000, int games = 20,
-        int season = 1, string category = "Blitz", string game = "Damas") => new()
+        int season = 1, string category = "Blitz", string game = Damas) => new()
     {
         UserId = user, Game = game, Category = category, SeasonId = season,
         Mmr = mmr, Games = games, Tier = tier, Points = points
     };
 
-    static async Task<string> Pair(HttpClient a, HttpClient b, string rhythm = "5+0")
+    static string Started(JsonNode lobby)
     {
-        await Send(a, HttpMethod.Post, "/api/lobby/queue", new { rhythm });
-        var paired = await Send(b, HttpMethod.Post, "/api/lobby/queue", new { rhythm });
-        return "/api/matches/" + paired["matchId"]!.GetValue<string>();
+        Assert.Null(lobby["room"]);
+        Assert.Null(lobby["queue"]);
+        return "/api/matches/" + lobby["matchId"]!.GetValue<string>();
     }
 
-    static async Task<string> InvitePair(HttpClient a, HttpClient b, string rhythm)
+    /// <summary>Both queue for the same mode and confirm the proposal; returns the match path.</summary>
+    static async Task<string> Pair(HttpClient a, HttpClient b, string mode = "5+0")
     {
-        var invite = await Send(a, HttpMethod.Post, "/api/lobby/invites", new { rhythm });
-        var accepted = await Send(b, HttpMethod.Post, $"/api/lobby/invites/{invite["invite"]!["code"]}/accept");
-        return $"/api/matches/{accepted["matchId"]}";
+        await Send(a, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode });
+        var proposal = (await Send(b, HttpMethod.Post, "/api/lobby/queue", new { game = Damas, mode }))["room"]!;
+        Assert.True(proposal["proposal"]!.GetValue<bool>());
+        Assert.Null((await Send(a, HttpMethod.Post, "/api/lobby/ready"))["matchId"]);
+        return Started(await Send(b, HttpMethod.Post, "/api/lobby/ready"));
+    }
+
+    /// <summary>The host opens a private room, the guest joins by its link and confirms the start.</summary>
+    static async Task<string> RoomPair(HttpClient host, HttpClient guest, string mode)
+    {
+        var room = await Send(host, HttpMethod.Post, "/api/lobby/rooms", new { game = Damas, mode, @public = false });
+        await Send(guest, HttpMethod.Post, $"/api/lobby/rooms/{room["room"]!["code"]!.GetValue<string>()}/join");
+        await Send(host, HttpMethod.Post, "/api/lobby/room/start");
+        return Started(await Send(guest, HttpMethod.Post, "/api/lobby/ready"));
+    }
+
+    static JsonNode SeatOf(JsonNode view, string user) =>
+        view["seats"]!.AsArray().Single(s => s!["id"]!.GetValue<string>() == user)!;
+
+    static Guid MatchId(string path) => Guid.Parse(path[(path.LastIndexOf('/') + 1)..]);
+
+    /// <summary>Seats are shuffled when a match starts; seat 0 plays white.</summary>
+    static Task<string> White(AppDbContext db, string path)
+    {
+        var id = MatchId(path);
+        return db.MatchSeats.Where(s => s.MatchId == id && s.Seat == CheckersGame.White).Select(s => s.UserId).SingleAsync();
     }
 
     static async Task<(string Alice, string Beto)> TwoPlayers(TestHost host, HttpClient a, HttpClient b)
@@ -54,7 +83,8 @@ public sealed partial class OnlineGameTests
         legacy.RankedAt = host.Clock.GetUtcNow().AddHours(-1);
         db.Ratings.AddRange(legacy, SeedRank(beto, 13, 0));
         await db.SaveChangesAsync();
-        var profile = await Send(a, HttpMethod.Get, $"/api/players/{alice}/ratings");
+        var profile = await Send(a, HttpMethod.Get, $"/api/players/{alice}/ratings/{Damas}");
+        Assert.Equal(Damas, profile["game"]!.GetValue<string>());
         var blitz = profile["ranks"]!.AsArray().Single(r => r!["category"]!.GetValue<string>() == "Blitz")!;
         Assert.Equal(1, blitz["shields"]!.GetValue<int>());
         var path = await Pair(a, b);
@@ -87,7 +117,10 @@ public sealed partial class OnlineGameTests
         var path = await Pair(a, b);
         var offer = await Send(a, HttpMethod.Post, path + "/draw");
         Assert.Null(offer["rating"]);
+        Assert.True(SeatOf(offer, alice)["drawOffered"]!.GetValue<bool>());
         var draw = await Send(b, HttpMethod.Post, path + "/draw");
+        Assert.Equal("Empate por acordo", draw["reason"]!.GetValue<string>());
+        Assert.All(draw["seats"]!.AsArray(), s => Assert.Equal(("draw", 1), (s!["outcome"]!.GetValue<string>(), s["place"]!.GetValue<int>())));
         var snapshot = draw["rating"]!;
         AssertPublicRank(snapshot["rank"]!);
         Assert.Null(snapshot["pdlChange"]);
@@ -97,16 +130,24 @@ public sealed partial class OnlineGameTests
         var series = await db.Ratings.AsNoTracking().ToDictionaryAsync(r => r.UserId);
         Assert.Equal((112, 118), (series[alice].Points, series[beto].Points));
         Assert.All(series.Values, row => Assert.Equal(first.RankedAt, row.RankedAt));
-        var saved = await db.Matches.Select(m => m.RatingJson).SingleAsync();
-        Assert.DoesNotContain("mmr", saved!, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("points", saved!, StringComparison.OrdinalIgnoreCase);
+        var drawId = MatchId(path);
+        Task<List<string>> Snapshots() => db.MatchSeats.AsNoTracking().Where(s => s.MatchId == drawId).OrderBy(s => s.Seat)
+            .Select(s => s.RatingJson!).ToListAsync();
+        var saved = await Snapshots();
+        Assert.Equal(2, saved.Count);
+        Assert.All(saved, json =>
+        {
+            Assert.DoesNotContain("mmr", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("points", json, StringComparison.OrdinalIgnoreCase);
+        });
         var thirdParty = await Send(visitor, HttpMethod.Get, path);
-        Assert.Null(thirdParty["side"]);
+        Assert.Null(thirdParty["seat"]);
         Assert.Null(thirdParty["rating"]);
+        Assert.False(thirdParty["canRematch"]!.GetValue<bool>());
 
         await Send(a, HttpMethod.Post, path + "/rematch");
         var accepted = await Send(b, HttpMethod.Post, path + "/rematch");
-        var next = $"/api/matches/{accepted["rematchId"]}";
+        var next = $"/api/matches/{accepted["rematchId"]!.GetValue<string>()}";
         var loss = (await Send(b, HttpMethod.Post, next + "/resign"))["rating"]!;
         var win = (await Send(a, HttpMethod.Get, next))["rating"]!;
         Assert.Null(loss["pdlChange"]);
@@ -125,7 +166,7 @@ public sealed partial class OnlineGameTests
             Assert.Null(row.SeriesLosses);
         });
         Assert.Equal(snapshot.ToJsonString(), (await Send(b, HttpMethod.Get, path))["rating"]!.ToJsonString());
-        Assert.Equal(saved, await db.Matches.Where(m => m.Result == "draw").Select(m => m.RatingJson).SingleAsync());
+        Assert.Equal(saved, await Snapshots());
     }
 
     [Fact]
@@ -145,12 +186,12 @@ public sealed partial class OnlineGameTests
         var first = await Pair(a, b);
         await Send(b, HttpMethod.Post, first + "/resign");
         async Task<PlayerRating> Current(string id) => await db.Ratings.AsNoTracking().SingleAsync(r =>
-            r.UserId == id && r.SeasonId == 2 && r.Game == "Damas" && r.Category == "Blitz");
+            r.UserId == id && r.SeasonId == 2 && r.Game == Damas && r.Category == "Blitz");
         Assert.Equal(860, (await Current(alice)).Mmr);
         Assert.Equal(740, (await Current(beto)).Mmr);
         Assert.Null((await Current(alice)).RankedAt);
         Assert.Equal(800, await db.RatingCenters.Select(c => c.Mmr).SingleAsync());
-        var second = await InvitePair(a, b, "3+2");
+        var second = await RoomPair(a, b, "3+2");
         await Send(a, HttpMethod.Post, second + "/resign");
         var expected = 860 - 120 / (1 + Math.Pow(10, -120d / 400));
         Assert.Equal(expected, (await Current(alice)).Mmr, 9);
@@ -176,7 +217,7 @@ public sealed partial class OnlineGameTests
         await db.SaveChangesAsync();
         async Task<PlayerRating> Current(string id, string category = "Blitz") =>
             await db.Ratings.AsNoTracking().SingleAsync(r => r.UserId == id && r.SeasonId == 2 &&
-                r.Game == "Damas" && r.Category == category);
+                r.Game == Damas && r.Category == category);
 
         var first = await Pair(a, b, "3+0");
         await Send(b, HttpMethod.Post, first + "/resign");
@@ -247,7 +288,7 @@ public sealed partial class OnlineGameTests
         Assert.Equal((10, 10, 1), (ranks[beto].Tier, ranks[beto].Points, ranks[beto].Shields));
         for (var i = 0; i < 3; i++)
         {
-            var path = await InvitePair(a, b, "5+0");
+            var path = await RoomPair(a, b, "5+0");
             var result = await Send(b, HttpMethod.Post, path + "/resign");
             var rank = result["rating"]!["rank"]!;
             Assert.Equal(i == 2 ? 1 : 2, rank["division"]!.GetValue<int>());
@@ -272,27 +313,32 @@ public sealed partial class OnlineGameTests
         var board = new string('.', 64).ToCharArray();
         board[42] = 'w';
         board[35] = 'b';
-        match.StateJson = JsonSerializer.Serialize(new CheckersState(new string(board), true));
+        match.StateJson = JsonSerializer.Serialize(new CheckersMatch(new CheckersState(new string(board), true), []));
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
-        var white = match.WhiteId == alice ? a : b;
-        var move = new { path = new[] { 42, 28 }, version = 0 };
+        var whiteId = await White(db, path);
+        var blackId = whiteId == alice ? beto : alice;
+        var white = whiteId == alice ? a : b;
+        var move = new { action = new { path = new[] { 42, 28 } }, version = 0 };
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE Ratings ADD CONSTRAINT RejectProgress CHECK (Games <= 20)");
-        using (var rejected = await white.PostAsJsonAsync(path + "/moves", move))
+        using (var rejected = await white.PostAsJsonAsync(path + "/actions", move))
             Assert.Equal(HttpStatusCode.InternalServerError, rejected.StatusCode);
-        var pending = await db.Matches.AsNoTracking().SingleAsync();
-        Assert.Null(pending.Result);
-        Assert.Null(pending.RatingJson);
+        var pending = await db.Matches.AsNoTracking().Include(m => m.Seats).SingleAsync();
+        Assert.Null(pending.FinishedAt);
+        Assert.Null(pending.Reason);
         Assert.Equal(0, pending.Version);
-        Assert.Equal("[]", pending.MovesJson);
+        Assert.All(pending.Seats, s => Assert.True(s.Place is null && s.Outcome is null && s.RatingJson is null));
+        Assert.Empty(JsonSerializer.Deserialize<CheckersMatch>(pending.StateJson)!.Moves);
         Assert.All(await db.Ratings.AsNoTracking().ToListAsync(), r => Assert.Equal((20, 1000d, 50), (r.Games, r.Mmr, r.Points)));
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE Ratings DROP CONSTRAINT RejectProgress");
-        var won = await Send(white, HttpMethod.Post, path + "/moves", move);
-        Assert.Equal("white", won["result"]!.GetValue<string>());
+        var won = await Send(white, HttpMethod.Post, path + "/actions", move);
+        Assert.Equal(("win", 1), (SeatOf(won, whiteId)["outcome"]!.GetValue<string>(), SeatOf(won, whiteId)["place"]!.GetValue<int>()));
+        Assert.Equal(("loss", 2), (SeatOf(won, blackId)["outcome"]!.GetValue<string>(), SeatOf(won, blackId)["place"]!.GetValue<int>()));
+        Assert.Equal(1, won["version"]!.GetValue<int>());
         Assert.Equal(18, won["rating"]!["pdlChange"]!.GetValue<int>());
-        await Send(white, HttpMethod.Post, path + "/moves", move, 409);
+        await Send(white, HttpMethod.Post, path + "/actions", move, 409);
         var after = await db.Ratings.AsNoTracking().ToDictionaryAsync(r => r.UserId);
-        Assert.Equal((21, 1015d, 68), (after[match.WhiteId].Games, after[match.WhiteId].Mmr, after[match.WhiteId].Points));
-        Assert.Equal((21, 985d, 28), (after[match.BlackId].Games, after[match.BlackId].Mmr, after[match.BlackId].Points));
+        Assert.Equal((21, 1015d, 68), (after[whiteId].Games, after[whiteId].Mmr, after[whiteId].Points));
+        Assert.Equal((21, 985d, 28), (after[blackId].Games, after[blackId].Mmr, after[blackId].Points));
     }
 }

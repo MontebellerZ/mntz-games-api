@@ -1,6 +1,6 @@
 # Monteverso · API
 
-Backend do Monteverso: ASP.NET Core com controllers, SignalR, Identity e EF Core para SQL Server. A primeira mesa é de Damas para dois jogadores, com fila pública por relógio ou convite privado. Consulte o [plano](./docs/plan.md) e as [evidências da implementação](./docs/batch-report.yaml).
+Backend do Monteverso: ASP.NET Core com controllers, SignalR, Identity e EF Core para SQL Server. A plataforma hospeda **vários jogos de tabuleiro** de 2 a 16 jogadores. Ela cuida de contas, lobby, salas, fila, relógios, presença, desistência, empate por acordo, revanche, histórico e rating; cada jogo cuida só das próprias regras. O primeiro jogo é Damas. Consulte o [plano](./docs/plan.md) e as [evidências da implementação](./docs/batch-report.yaml), que descrevem a primeira versão, só com Damas.
 
 ## Organização do repositório
 
@@ -8,15 +8,16 @@ Backend do Monteverso: ASP.NET Core com controllers, SignalR, Identity e EF Core
 mntz-games-api/
 ├── Monteverso.slnx
 ├── .config/dotnet-tools.json
-├── src/Monteverso.Api/
+├── src/Monteverso.Api/                  plataforma (web, banco, tempo real)
 │   ├── Monteverso.Api.csproj
-│   ├── Program.cs
+│   ├── Program.cs                       raiz de composição: registra os jogos
 │   ├── appsettings.json
-│   ├── appsettings.Development.json   (local, fora do Git)
-│   ├── Platform/
-│   ├── Games/
+│   ├── appsettings.Development.json     (local, fora do Git)
+│   ├── Platform/                        Accounts, Games, Lobby, Matches, Players, Ratings, Realtime
 │   └── Infrastructure/
-├── src/Monteverso.Ratings/
+├── src/Monteverso.Games.Abstractions/   contrato IGame (sem dependências)
+├── src/Monteverso.Games.Checkers/       Damas: CheckersGame e Domain/ (motor e Regras.md)
+├── src/Monteverso.Ratings/              motor de rating (sem dependências)
 │   └── docs/Regras.md
 ├── tests/
 │   ├── Monteverso.Checkers.Tests/
@@ -27,7 +28,13 @@ mntz-games-api/
 
 Este é um repositório independente do frontend. **Todos os comandos abaixo partem desta pasta**. A solução, os projetos de teste e as ferramentas não dependem de arquivos da pasta pai nem da localização do repositório do frontend.
 
-Mantenha código executável em `src`, testes em `tests` e documentação em `docs`. Dentro da API, preserve a divisão por módulo em `Platform` e `Games`, os controllers HTTP e a infraestrutura compartilhada. Não coloque projetos de teste dentro do projeto web: isso faria o SDK incluir seus fontes no build da aplicação. Os testes de integração resolvem o conteúdo da API pelo `ProjectReference` e pelo manifesto do `WebApplicationFactory`, sem subir diretórios do workspace manualmente. Novos jogos devem seguir a mesma separação; não são aplicações ou repositórios independentes.
+Mantenha código executável em `src`, testes em `tests` e documentação em `docs`. As dependências seguem um sentido único:
+
+- `Monteverso.Games.Abstractions` e `Monteverso.Ratings` dependem só do runtime .NET.
+- Cada jogo (`Monteverso.Games.<Nome>`) depende só de `Monteverso.Games.Abstractions`: nada de EF Core, ASP.NET, banco ou de outro jogo.
+- `Monteverso.Api` depende do contrato, do rating e dos jogos. Só o `Program.cs` nomeia um jogo concreto; o resto da plataforma usa `IGame`.
+
+Os [testes de arquitetura](./tests/Monteverso.IntegrationTests/ArchitectureTests.cs) verificam essas regras em todos os jogos registrados. Os jogos são bibliotecas carregadas no mesmo processo da API, não serviços ou repositórios independentes. Não coloque projetos de teste dentro do projeto web: isso faria o SDK incluir seus fontes no build da aplicação. Os testes de integração resolvem o conteúdo da API pelo `ProjectReference` e pelo manifesto do `WebApplicationFactory`, sem subir diretórios do workspace manualmente.
 
 ## Subir localmente
 
@@ -65,46 +72,115 @@ Instale a extensão C# (`ms-dotnettools.csharp`, também utilizada pelo C# Dev K
 
 A configuração conjunta está em `.vscode/launch.json` e `.vscode/tasks.json` da pasta pai e é uma conveniência local, fora dos dois repositórios. Assume os clones lado a lado; se forem movidos, ajuste os caminhos nessa configuração. As configurações individuais de cada repositório e os builds continuam independentes. As portas 5080 e 5173 devem estar livres; o Vite não muda para outra porta silenciosamente.
 
-## Jogar
+## Contas e perfil
 
 - Crie uma conta, confirme o email e entre. Para experimentar entre amigos, use duas contas em perfis de navegador diferentes.
 - A confirmação de conta, a recuperação de senha e a troca de email enviam um email com um **código de 6 dígitos** e um botão; o endereço do link não aparece por extenso. O link do botão leva só um token aleatório (sem o email); a API guarda apenas o hash SHA-256 dele e encontra a conta por esse hash. Código e botão valem **15 minutos** e só funcionam uma vez, e cada novo email invalida o anterior. Após **5 códigos errados** é preciso pedir outro (o botão também deixa de valer). Repetir o clique em um link de confirmação já usado continua respondendo como confirmado, o que evita erro em cliques duplos e em leitores de link dos provedores. Um novo envio exige **60 segundos** de intervalo, com no máximo **5 emails por hora** por conta e finalidade.
 - Na edição do perfil (`/profile/edit`), o jogador pode trocar ou remover a **foto** e o **banner**. A foto aceita PNG/JPEG de até 10 MB e 4096 × 4096 pixels, e é reduzida proporcionalmente para no máximo 1024 × 1024 pixels e menos de 2 MB. O banner aceita PNG/JPEG de até 15 MB, 5120 pixels por lado e 16 megapixels; o servidor faz um recorte 3:1 de até 1536 × 512 pixels e menos de 1,5 MB. Ambos são salvos em WebP sem guardar o original; avatares antigos continuam funcionando. Os arquivos ficam em `Storage:AvatarDirectory` (por padrão, `App_Data/avatars` sob o diretório de conteúdo da API). As URLs em `/api/avatars/` e `/api/banners/` têm cache imutável e mudam a cada substituição.
 - Os uploads podem incluir os três campos multipart `cropX`, `cropY` (posição normalizada de 0 a 1000) e `cropZoom` (1000 a 3000, representando 1× a 3×). A foto é recortada em 1:1 e o banner em 3:1 antes da compressão, levando em conta a orientação da imagem; sem os campos, mantém-se o comportamento anterior.
-- O **nome de jogador** é **único sem diferenciar maiúsculas de minúsculas** (coluna com collation `Latin1_General_100_CI_AS_SC` e índice único): `Ana`, `ANA` e ` ana ` são o mesmo nome. A API normaliza espaços, aceita até 80 caracteres e recusa caracteres de controle e de formatação invisíveis. `POST /api/accounts/name` responde `409` para nome em uso (o próprio nome, só com outra caixa, é permitido), e o cadastro (`/register`) aplica a mesma regra com um `409` que **não depende do email**, para não revelar quais emails existem. O nome é lido ao vivo em convites, mesas e histórico, então a troca aparece em todo lugar.
-- **Perfil público**: `GET /api/players/{id}` devolve só `id`, `name`, `avatarUrl` e `bannerUrl` (nunca o email). `GET /api/players/{id}/history` devolve `{ items, hasNext }` com até 10 partidas encerradas por página, da mais recente à mais antiga. Aceita `page` (começa em 1), `game` (por exemplo, `Damas`), `search` (trecho do nome do adversário) e `againstMe=true` (somente confrontos com o usuário da sessão). Ambos exigem sessão e respondem `404` para id desconhecido. O histórico próprio de `/api/matches/history` continua retornando as últimas 50 partidas.
-- `GET /api/matches/{id}` permite a outros usuários autenticados ver partidas encerradas, com `side: null` e sem ações de jogador. Partidas em andamento e comandos continuam restritos aos participantes. A visão inclui `whiteId` e `blackId` para ligar os nomes aos perfis.
-- Os dois endpoints de histórico incluem `gameName` em cada partida. Hoje todas as partidas armazenadas são de Damas; ao adicionar um jogo, a API deve informar o nome correspondente a cada partida.
+- O **nome de jogador** é **único sem diferenciar maiúsculas de minúsculas** (coluna com collation `Latin1_General_100_CI_AS_SC` e índice único): `Ana`, `ANA` e ` ana ` são o mesmo nome. A API normaliza espaços, aceita até 80 caracteres e recusa caracteres de controle e de formatação invisíveis. `POST /api/accounts/name` responde `409` para nome em uso (o próprio nome, só com outra caixa, é permitido), e o cadastro (`/register`) aplica a mesma regra com um `409` que **não depende do email**, para não revelar quais emails existem. O nome é lido ao vivo em salas, mesas e histórico, então a troca aparece em todo lugar.
+- **Perfil público**: `GET /api/players/{id}` devolve só `id`, `name`, `avatarUrl` e `bannerUrl` (nunca o email). Exige sessão e responde `404` para id desconhecido. O histórico de partidas do perfil está em [Jogar](#jogar).
 - Troca de senha (`POST /api/accounts/password`): requer sessão e senha atual, conta erros para o bloqueio de tentativas, aplica a mesma política de senha do cadastro e recusa uma nova senha igual à atual. Após a troca, códigos pendentes são invalidados, a sessão atual continua ativa e as demais são encerradas na próxima revalidação do carimbo de segurança (aproximadamente 30 minutos).
 - Troca de email (`POST /api/accounts/email`, exige sessão e a **senha atual**; erro de senha conta para o bloqueio de tentativas): envia o código de 6 dígitos e o botão ao **novo** endereço e responde `202`. Depois que a senha é validada, um endereço que já pertence a outra conta recebe `409` ("Esse email já está vinculado a outra conta.") e nada é enviado; isso revela a existência do email apenas para quem está logado e informou a senha correta. O email só muda em `POST /api/accounts/email/confirm`, com o `code` (exige a sessão do próprio jogador) ou o `token` do botão (funciona em outro navegador ou aparelho e repetir o clique continua respondendo sucesso). Valem as mesmas regras de 15 minutos, uso único, 5 tentativas, 60 s de intervalo e 5 envios por hora. O endereço é verificado de novo na confirmação (`409` se alguém o usou antes), o login passa a ser o novo email, os links de recuperação de senha pendentes são invalidados e o carimbo de segurança muda, o que encerra as outras sessões em até ~30 minutos.
-- No lobby escolha **3+0, 3+2, 5+0, 5+3, 10+0, 10+5 ou Sem limite**. Em `3+2`, cada jogador começa com três minutos e ganha dois segundos ao concluir uma jogada. `Sem limite` não usa relógio nem prazo de partida; a desconexão ainda pode encerrar a partida por abandono. Apenas ritmos idênticos formam pares. A fila prioriza o MMR mais próximo na categoria, usando a ordem de chegada para desempate; as cores são sorteadas.
-- O lobby retorna `lastRhythm`, o ritmo da partida mais recente da conta (em andamento ou encerrada), inclusive `sem-limite`. Entrar na fila ou criar um convite sem iniciar uma partida não muda esse valor; contas sem partidas recebem `null`.
-- Em vez de entrar na fila, você pode criar um convite e compartilhar o link. Vale por 24 horas, para um adversário, e pode ser cancelado. Antes de aceitar, o convidado vê quem convidou, o ritmo e a validade via `GET /api/lobby/invites/{code}` (exige login; responde `410` se o convite não existir mais). O código não aparece na tela. Aceitar um convite sai da espera anterior. Só pode haver uma partida em andamento por jogador.
-- Selecione a peça e os pousos em sequência. O servidor só aceita uma trajetória legal completa da posição atual. Desistência, empate por acordo, tempo e abandono são resolvidos no servidor. Fechar a aba não pausa a partida. Ao voltar, o cliente consulta o estado oficial.
-- Partidas com relógio (inclusive a revanche) começam com **5 segundos de carência**: o relógio das brancas só passa a descontar depois disso (`graceMs` na resposta), para compensar quem demora a carregar a mesa. Em `Sem limite`, não há relógio ou prazo para fazer lances.
-- Presença: o jogador está **online** enquanto tem a conexão SignalR aberta ou leu a partida nos últimos 10 segundos (`whiteOnline`/`blackOnline`). Fechar a conexão o marca offline na hora; uma queda de rede é percebida pelo SignalR em até ~30 segundos. Na vez de um jogador offline, ele perde por **abandono** se continuar desconectado por **60 segundos** (contados do início da vez ou da desconexão, o que vier depois), salvo se o relógio acabar antes; `abandonMs` informa o prazo e a partida termina com o motivo `Abandono por desconexão`. A presença fica em memória, o que exige uma única instância da API.
-- Empate: quem recebe a proposta pode aceitar (`POST /api/matches/{id}/draw`) ou recusar (`POST /api/matches/{id}/draw/decline`). Depois de uma recusa, quem propôs só pode propor de novo após o próximo lance (`drawDeclinedBy`).
-- Revanche: até **10 minutos** após o fim, `POST /api/matches/{id}/rematch` pede a revanche; o mesmo pedido feito pelo adversário aceita e cria a nova partida com as cores invertidas (`rematchId`), desde que quem pediu ainda esteja online e nenhum dos dois esteja em outra partida. `POST /api/matches/{id}/rematch/decline` recusa. `canRematch` indica se ainda cabe pedir. Carência, abandono e prazo de revanche ficam em `Platform/Matches/MatchRules.cs`.
-- Cada partida guarda o histórico de lances (`moves`, com a trajetória e se houve captura). Partidas iniciadas antes da migração `MatchMoves` começam com histórico vazio. Encerrada a partida, a resposta inclui `score`: o placar acumulado das partidas finalizadas entre os dois jogadores, em qualquer cor (vitória vale 1 e empate 0,5 para cada um). Recusa de empate e revanche usam colunas da migração `MatchPresenceRematch`. A migração `AccountProfileChanges` adiciona o destino do desafio de troca de email e o índice único do nome de jogador; se já existirem nomes repetidos (ignorando maiúsculas), ela os renomeia antes de criar o índice: mantém o nome da conta com email confirmado (ou, no empate, de menor `Id`) e acrescenta um espaço e os 8 primeiros caracteres do `Id` às demais (`ANA` → `ANA 5f152842`), com `-2`, `-3`… se esse nome já existir, de modo que a renomeação nunca colide com outra conta nem com outro nome gerado, e respeitando o limite de 80. O `Down` não restaura os nomes antigos. Faça backup antes de aplicá-la e reinicie a API depois.
-- A fila pública precisa de presença renovada: a reserva expira após 90 segundos sem renovação. As partidas e os convites existentes sobrevivem ao reinício da API.
-- O [perfil de regras](./src/Monteverso.Api/Games/Checkers/Domain/Regras.md) identifica o regulamento brasileiro utilizado, como são contadas repetições e finais empatados, e quais procedimentos presenciais não se aplicam a uma partida online.
+- A migração `AccountProfileChanges` adiciona o destino do desafio de troca de email e o índice único do nome de jogador; se já existirem nomes repetidos (ignorando maiúsculas), ela os renomeia antes de criar o índice: mantém o nome da conta com email confirmado (ou, no empate, de menor `Id`) e acrescenta um espaço e os 8 primeiros caracteres do `Id` às demais (`ANA` → `ANA 5f152842`), com `-2`, `-3`… se esse nome já existir, de modo que a renomeação nunca colide com outra conta nem com outro nome gerado, e respeitando o limite de 80. O `Down` não restaura os nomes antigos. Faça backup antes de aplicá-la e reinicie a API depois.
+
+## Jogar
+
+A plataforma não conhece as regras de nenhum jogo. Ela guarda o estado que o jogo devolve, controla quem é aguardado e por quanto tempo, e entrega a cada pessoa somente o que o jogo permite ver. Tudo abaixo vale para qualquer jogo; o que é próprio de Damas está em [Damas](#damas).
+
+### Catálogo
+
+- `GET /api/games` (sem sessão) lista os jogos registrados em ordem de nome, com `id`, `name`, `modeLabel` (como a interface chama os modos; em Damas, "Ritmo"), `modes`, `categories` e `agreedDraws`. Cada modo traz `id`, `name`, `category`, `clock` (`initialMs` e `incrementMs`; `null` sem relógio), `minSeats`, `maxSeats` e `queueSeats`.
+- Um modo sem `category` é casual: não vale rating e a fila não usa MMR. Modos com a mesma categoria compartilham o rating.
+- Um jogo ou modo desconhecido responde `400` ("Jogo desconhecido." ou "{modeLabel} desconhecido.").
+
+### Lobby, fila e salas
+
+- `GET /api/lobby` devolve `{ queue, room, matchId, last }`: o ticket da fila, a sala ou proposta atual, a partida em andamento e `last`, com `{ game, mode }` da partida mais recente da conta (em andamento ou encerrada; `null` sem partidas). Entrar na fila ou em uma sala sem jogar não muda `last`.
+- **Fila**: `POST /api/lobby/queue` com `{ game, mode }` entra (ou renova o mesmo ticket) e `DELETE /api/lobby/queue` sai. Cada par jogo/modo tem sua fila, que forma mesas de `queueSeats` jogadores. O ticket mais antigo é a âncora e procura o grupo com a menor diferença de MMR na categoria; a diferença aceita começa em 100 e cresce 5 por segundo de espera da âncora, e após 90 segundos qualquer grupo serve. Em modos casuais e antes da primeira temporada vale a ordem de chegada. Enquanto a temporada anterior tiver partidas abertas na categoria, a fila aguarda.
+- **Proposta da fila**: o grupo formado recebe uma proposta (`room.proposal = true`) que não revela os outros jogadores. Cada um confirma em **60 segundos** com `POST /api/lobby/ready` ou recusa com `POST /api/lobby/decline`. Quando todos confirmam, a partida começa. Quem recusa ou deixa o prazo passar sai da fila; quem confirmou volta a ela com o horário original de entrada.
+- **Salas**: `POST /api/lobby/rooms` com `{ game, mode, seats?, public }` cria uma sala com `seats` lugares (entre `minSeats` e `maxSeats`; padrão, o máximo do modo). O link leva um código de 48 caracteres hexadecimais e vale enquanto o anfitrião estiver na sala: até **1 dia** na sala por link, enquanto a sala pública expira como a fila, depois de 90 segundos sem presença do anfitrião. Antes de entrar, `GET /api/lobby/rooms/{code}` mostra anfitrião, jogo, modo, lugares e membros (`410` se a sala não existir mais). `POST /api/lobby/rooms/{code}/join` entra e `DELETE /api/lobby/room` sai; se quem sai é o anfitrião, a sala fecha. `GET /api/lobby/rooms?game=` lista até 50 salas públicas com lugar livre, da mais antiga para a mais nova.
+- **Início de uma sala**: com pelo menos `minSeats` membros, o anfitrião chama `POST /api/lobby/room/start` e os demais confirmam com `ready` em 60 segundos. Quem não confirma sai da sala, e o anfitrião pode iniciar de novo. Se o anfitrião recusar (`decline`), a confirmação é cancelada; se outro membro recusar, ele sai da sala.
+- **Exclusividade**: cada jogador fica em uma fila ou sala por vez e em uma partida por vez. Entrar em uma sala pelo link sai da fila e de outra sala; para entrar na fila ou criar uma sala, cancele antes a espera atual (senão, `409`).
+- **Presença no lobby**: a interface chama `POST /api/lobby/presence` periodicamente. Ticket e lugar em sala expiram depois de **90 segundos** sem renovação, exceto o anfitrião da sala por link. Partidas, salas e tickets ficam no banco e sobrevivem ao reinício da API.
+
+### Mesa
+
+- Os lugares são sorteados quando a partida começa. `GET /api/matches/{id}` devolve a mesa: `game`, `gameName`, `mode`, `modeName`, `category`, `seat` (o lugar de quem lê), `seats`, `state` (o que o jogo mostra a quem lê, sem informação privada dos outros), `version`, `serverNow`, `graceMs`, `finishedAt`, `reason`, `agreedDraws`, `rematchId`, `rematchDeclined`, `canRematch` e `rating`. Cada item de `seats` traz `seat`, `id`, `name`, `avatarUrl`, `clockMs`, `awaited`, `online`, `abandonMs`, `left`, `abandoned`, `place`, `outcome`, `drawOffered`, `drawDeclined`, `rematch` e `score`.
+- **Jogadas**: `POST /api/matches/{id}/actions` com `{ action, version? }`, em que `action` é o JSON definido pelo jogo. Com `version`, uma mesa que mudou desde a leitura responde `409` ("A partida mudou. Atualize a mesa."). Jogada fora de hora responde `409`; jogada inválida ou malformada, `422`. Tempo, desistência, empate e abandono são resolvidos no servidor. Fechar a aba não pausa a partida; ao voltar, o cliente consulta o estado oficial.
+- **Tempo**: o jogo pode aguardar vários lugares ao mesmo tempo (ações simultâneas). Em modos com relógio, cada lugar aguardado consome o próprio tempo e ganha o incremento ao concluir a vez. Um jogo também pode dar um prazo por fase em vez de relógio de xadrez.
+- **Carência**: se a partida começa aguardando um lugar com relógio, o relógio só desconta depois da carência do jogo (`graceMs`; padrão de **5 segundos**), para compensar quem demora a carregar a mesa. Vale também na revanche.
+- **Presença**: o jogador está **online** enquanto tem a conexão SignalR aberta ou leu a partida nos últimos 10 segundos. Fechar a conexão o marca offline na hora; uma queda de rede é percebida pelo SignalR em até ~30 segundos. Um lugar aguardado que fica offline perde por **abandono** depois da tolerância de reconexão do jogo (padrão de **60 segundos**), contada do início da espera ou da desconexão, o que vier depois; `abandonMs` informa o prazo. Se o relógio acabar antes ou no mesmo instante, vale a derrota por tempo. O hub `/hub` só avisa que algo mudou (`Refresh`); o cliente lê o estado pela API. A presença fica em memória, o que exige uma única instância da API.
+- **Saída**: `POST /api/matches/{id}/resign` desiste. Se resta um jogador, a partida termina (`Desistência` ou `Abandono por desconexão`); com mais, o jogo decide se ela continua. Quem saiu fica em último lugar, com derrota.
+- **Empate por acordo** (só em jogos com `agreedDraws`): `POST /api/matches/{id}/draw` oferece ou aceita, e a partida empata quando todos que ainda jogam ofereceram. `POST /api/matches/{id}/draw/decline` recusa; depois de uma recusa, ninguém oferece de novo antes da próxima jogada.
+- **Revanche**: até **10 minutos** após o fim, `POST /api/matches/{id}/rematch` pede a revanche. O último pedido cria a nova partida (`rematchId`) com os lugares rotacionados em um (em duelos, as cores se invertem), desde que todos estejam online e ninguém esteja em outra partida. `POST /api/matches/{id}/rematch/decline` recusa, e `canRematch` indica se ainda cabe pedir. O prazo fica em `Platform/Matches/MatchRules.cs`.
+- **Placar** (`score`, nas partidas encerradas): soma as partidas encerradas do mesmo jogo com exatamente os mesmos jogadores, em qualquer lugar. Cada partida vale 1 ponto, dividido entre os primeiros colocados (num empate entre dois, 0,5 para cada).
+- **Espectadores**: outras contas podem abrir partidas **encerradas** pelo link, com `seat: null` e sem presença, ações, revanche ou rating. Partidas em andamento e comandos são restritos aos participantes (`404` para os demais).
+
+### Histórico
+
+`GET /api/players/{id}/history` devolve `{ items, hasNext }` com até 10 partidas encerradas por página, da mais recente à mais antiga. Aceita `page` (começa em 1), `game` (id do jogo, por exemplo `damas`), `search` (trecho do nome de qualquer adversário) e `againstMe=true` (somente partidas em que o usuário da sessão enfrentou o dono do perfil). Cada item traz `game`, `gameName`, `mode`, `modeName`, `category`, o lugar, a colocação e o resultado (`win`, `draw` ou `loss`) do dono do perfil, `reason`, `finishedAt` e os `opponents` em ordem de lugar. O histórico próprio usa o mesmo endpoint com o id da conta. Exige sessão e responde `404` para id desconhecido. Se um jogo sair do catálogo, suas partidas continuam no histórico, identificadas pelo id.
+
+### Damas
+
+- No lobby, escolha o ritmo: **3+0, 3+2, 5+0, 5+3, 10+0, 10+5 ou Sem limite**. Em `3+2`, cada jogador começa com três minutos e ganha dois segundos ao concluir uma jogada. `Sem limite` não usa relógio; a desconexão ainda pode encerrar a partida por abandono. Cada ritmo tem sua fila, e o rating é por categoria (Bullet, Blitz, Rápidas e Clássicas); veja [ritmos e categorias](./src/Monteverso.Games.Checkers/Domain/Regras.md#competição-online).
+- O lugar 0 joga com as brancas. Selecione a peça e os pousos em sequência; a ação é `{ "path": [...] }` com as casas da trajetória, e o servidor só aceita uma trajetória legal completa da posição atual. O `state` traz o tabuleiro, de quem é a vez, os lances legais (só para quem joga) e o histórico de lances com a trajetória e se houve captura.
+- Damas permite empate por acordo e usa as tolerâncias padrão: 5 segundos de carência e 60 segundos para reconectar.
+- O [perfil de regras](./src/Monteverso.Games.Checkers/Domain/Regras.md) identifica o regulamento brasileiro utilizado, como são contadas repetições e finais empatados, e quais procedimentos presenciais não se aplicam a uma partida online.
+
+### Migração para vários jogos
+
+A migração `MultiplayerGames` substitui as tabelas exclusivas de Damas pelo modelo genérico **sem descartar dados**:
+
+- partidas: brancas viram o lugar 0 e pretas o lugar 1, o estado passa a guardar a posição e os lances, e a categoria é calculada pelo ritmo;
+- convites: viram salas por link de 2 lugares, com o mesmo anfitrião e o mesmo código;
+- tickets da fila: mantêm o horário de entrada;
+- ratings: passam a usar o id `damas` em vez do nome do jogo.
+
+Faça backup e pare a API antes de aplicá-la. O `Down` **perde dados** que o modelo anterior não representa: partidas de outros jogos ou com outro número de lugares, salas públicas, salas com convidados e propostas pendentes. O teste `LegacyMigrationTests` aplica a migração sobre dados do modelo anterior e confere a conversão e a reversão.
+
+Partidas iniciadas antes da migração `MatchMoves` têm o histórico de lances vazio.
+
+## Adicionar um jogo
+
+Um jogo é uma biblioteca só com as regras; a plataforma faz o resto. Use [Damas](./src/Monteverso.Games.Checkers/CheckersGame.cs) como exemplo de duelo e o [BidsGame](./tests/Monteverso.IntegrationTests/BidsGame.cs) dos testes como exemplo de 3 a 5 jogadores, com ações simultâneas, informação secreta, sorteio, prazo por fase e partida que continua depois que alguém sai.
+
+1. Crie `src/Monteverso.Games.<Nome>` (biblioteca `net10.0`) referenciando **somente** `Monteverso.Games.Abstractions` e inclua-a no `Monteverso.slnx`.
+2. Derive de `Game<TEstado, TAcao>` e implemente `Info`, `Start`, `Act`, `Timeout` e `View`. Implemente também `Leave` se a partida puder continuar quando alguém sai de uma mesa com 3 ou mais jogadores.
+3. Em `Info`, declare o `GameInfo`: id (slug minúsculo de até 32 caracteres e **permanente**, porque fica gravado em partidas, salas e ratings), nome, rótulo dos modos, modos e categorias de rating. Cada `GameMode` tem id permanente, nome, categoria (`null` para casual), relógio opcional e `MinSeats`, `MaxSeats` e `QueueSeats` entre 2 e 16. Ajuste `ReconnectWindow`, `FirstTurnGrace` e `AgreedDraws` se os padrões (60 s, 5 s e sem empate por acordo) não servirem.
+4. Registre o jogo no `Program.cs` com `builder.Services.AddSingleton<IGame, NomeGame>()` e adicione o `ProjectReference` em `Monteverso.Api.csproj`. Nada mais muda na API: catálogo, lobby, mesa, histórico e rating funcionam pelo contrato. Uma definição inválida impede a API de iniciar.
+5. No frontend, crie o cliente do jogo com o mesmo id (veja o README do `mntz-games-front`).
+6. Teste as regras em um projeto próprio, como `tests/Monteverso.Checkers.Tests`, e rode os testes de arquitetura.
+
+Regras do contrato (`src/Monteverso.Games.Abstractions`):
+
+- O jogo é um singleton sem estado. Cada chamada recebe o estado e devolve um `GameStep` com o novo estado, os lugares aguardados e, ao terminar, um `GameEnd` com colocação e resultado de cada lugar (`Winner`, `Draw` e `Ranked` cobrem os casos comuns; colocações empatadas se repetem, como 1, 1, 3). A plataforma recusa passos inconsistentes, como não aguardar ninguém numa partida em andamento ou dar vitória a quem não ficou em primeiro.
+- O estado é gravado em JSON com os nomes das propriedades em PascalCase: renomear ou remover uma propriedade exige migrar as partidas gravadas. As ações chegam em camelCase, e uma ação malformada vira `422`. Recuse jogadas com `GameRuleException`: `409` quando `conflict` é verdadeiro (por exemplo, fora de hora) e `422` nos demais casos.
+- Esconda a informação privada em `View`, que recebe o lugar de quem lê (`null` para espectadores) e se a partida terminou. O estado completo nunca vai ao cliente.
+- Para ações simultâneas, devolva vários lugares em `Awaiting`. Para prazo por fase, use `Timers`, que dão um tempo novo a lugares específicos. `TurnEnded` controla o incremento do relógio quando o mesmo lugar continua aguardado. `Timeout` deve parar de aguardar o lugar ou dar-lhe um novo prazo; com relógio de xadrez, o tempo daquele lugar acabou para o resto da partida.
+- Sorteie (cartas, dados, ordem) só com o `IGameRandom` recebido em `Start` e no contexto, nunca com um `Random` próprio: os testes trocam o sorteio para torná-lo previsível.
+- Não remova jogos nem modos que já tenham partidas gravadas: essas mesas deixariam de abrir. O histórico continuaria listando-as pelo id.
 
 ## Rating e temporadas
 
-Consulte o **[regulamento geral de rating](./src/Monteverso.Ratings/docs/Regras.md)** para as fórmulas, exemplos e casos de fronteira. Os [ritmos, categorias e critérios de abandono de Damas](./src/Monteverso.Api/Games/Checkers/Domain/Regras.md#competição-online) pertencem à integração do jogo.
+Consulte o **[regulamento geral de rating](./src/Monteverso.Ratings/docs/Regras.md)** para as fórmulas, exemplos e casos de fronteira. Os [ritmos, categorias e critérios de abandono de Damas](./src/Monteverso.Games.Checkers/Domain/Regras.md#competição-online) pertencem ao jogo.
 
-Aplique as migrações até `RatingCentersAndStandings` antes de iniciar a nova versão da API. **Nenhuma temporada é iniciada pela migração.** Antes da primeira, a fila usa ordem de chegada e as partidas não valem pontos. Fila, convite e revanche contam na temporada vigente no instante de encerramento, inclusive quando o servidor processa um prazo vencido depois da virada. A migração não recalcula MMR, PDL ou resultados anteriores. Ela recupera a data de desempate de Damas quando há histórico completo desde a quinta partida. Registros antigos sem data verificável ficam antes dos novos e empatam por identificador até a próxima mudança visível.
+Aplique as migrações até `RatingCentersAndStandings` antes de iniciar a nova versão da API. **Nenhuma temporada é iniciada pela migração.** Antes da primeira, a fila usa ordem de chegada e as partidas não valem pontos. Partidas da fila, de salas e revanches contam na temporada vigente no instante de encerramento, inclusive quando o servidor processa um prazo vencido depois da virada. A migração não recalcula MMR, PDL ou resultados anteriores. Ela recupera a data de desempate de Damas quando há histórico completo desde a quinta partida. Registros antigos sem data verificável ficam antes dos novos e empatam por identificador até a próxima mudança visível.
 
-### Integração de um jogo
+- `GET /api/players/{id}/ratings/{game}`: progresso público do jogador em cada categoria do jogo (`404` para jogo desconhecido).
+- `GET /api/games/{game}/ranking?category=&page=`: classificação da temporada em uma categoria; sem `category`, a primeira categoria do jogo. Jogos sem categorias respondem `404`.
+- `GET /api/seasons/current`, além do início e do fim da temporada pelos administradores (veja abaixo).
 
-O [motor de rating](./src/Monteverso.Ratings/RatingEngine.cs) é uma biblioteca .NET sem dependências da API, de jogos ou de banco. O jogo fornece a mesa completa e recebe um `RatingChange` por id. Não calcule uma vez por adversário: todos os participantes usam os valores **anteriores** à partida.
+### Integração com os jogos
 
-1. A integração escolhe a categoria. Um jogo com rating único usa uma chave estável (por exemplo, `Única`) mesmo que ofereça vários relógios. O motor não conhece jogos, relógios ou categorias.
-2. Sob o bloqueio da partida, selecione a temporada pelo instante de encerramento. Use [RatingHistory.Load](./src/Monteverso.Api/Platform/Ratings/RatingHistory.cs) dentro da transação, tanto na fila quanto no resultado. Ele recupera a experiência do mesmo jogador, jogo e categoria, cria o estado inicial ou aplica `anterior.NextSeason(centros)` com um centro por virada, em ordem cronológica. Não cria classificações para temporadas puladas.
-3. Informe em cada `Participant` o estado, `RatingGames` (total de partidas anteriores **desse rating**, somando as temporadas até a atual), a colocação (1 é a melhor, com empates permitidos), o resultado de PDL (`Win`, `Draw` ou `Loss`) e se houve abandono. `RatingState.Games` conta apenas a temporada atual. No 1x1 resultado e posição devem concordar. No multiplayer, pessoas na mesma colocação podem ter resultados de PDL diferentes; o abandono exige derrota e última colocação.
-4. Chame `RatingEngine.Calculate(participantes)` uma vez. Grave o novo `State` privado com `PlayerRating.Apply(estado, instanteDeEncerramento)` junto com o resultado, na mesma transação. `PdlChange` é a variação para exibição, não uma instrução para somar pontos. Nunca serialize `State` para o cliente.
+O [motor de rating](./src/Monteverso.Ratings/RatingEngine.cs) é uma biblioteca .NET sem dependências da API, de jogos ou de banco. Os jogos também não conhecem o rating: só declaram categorias e indicam a categoria de cada modo. A plataforma pontua qualquer partida de modo com categoria em [MatchRatings](./src/Monteverso.Api/Platform/Ratings/MatchRatings.cs), uma vez por mesa: todos os participantes usam os valores **anteriores** à partida, nunca um cálculo por adversário.
 
-[Damas](./src/Monteverso.Api/Games/Checkers/CheckersRatings.cs) traduz as cores e o resultado, aplica as alterações às entidades e guarda somente o resumo público de cada lado na partida. A leitura histórica usa esse resumo, nunca o rating atual. O lobby escolhe adversários; o motor não acessa a fila.
+1. A categoria é a do modo, gravada na partida quando ela é criada. Um jogo com rating único declara uma só categoria estável (por exemplo, `Única`) para todos os modos, mesmo com relógios diferentes. O motor não conhece jogos, relógios ou categorias.
+2. Sob o bloqueio da partida, a temporada é escolhida pelo instante de encerramento. [RatingHistory.Load](./src/Monteverso.Api/Platform/Ratings/RatingHistory.cs), dentro da transação, é usado tanto na fila quanto no resultado. Ele recupera a experiência do mesmo jogador, jogo e categoria, cria o estado inicial ou aplica `anterior.NextSeason(centros)` com um centro por virada, em ordem cronológica. Não cria classificações para temporadas puladas.
+3. Cada `Participant` recebe o estado, `RatingGames` (total de partidas anteriores **desse rating**, somando as temporadas até a atual), a colocação do lugar (1 é a melhor, com empates permitidos), o resultado (`Win`, `Draw` ou `Loss`) e se houve abandono. `RatingState.Games` conta apenas a temporada atual. No 1x1, resultado e colocação devem concordar. No multiplayer, pessoas na mesma colocação podem ter resultados diferentes; o abandono exige derrota e última colocação, o que a mesa garante a quem sai.
+4. `RatingEngine.Calculate(participantes)` é chamado uma vez. O novo `State` privado é gravado com `PlayerRating.Apply(estado, instanteDeEncerramento)` junto com o resultado da partida, na mesma transação. `PdlChange` é a variação para exibição, não uma instrução para somar pontos. `State` nunca vai ao cliente.
+
+Cada lugar guarda somente o resumo público do seu resultado (`rating` na mesa). A leitura histórica usa esse resumo, nunca o rating atual. O lobby escolhe adversários; o motor não acessa a fila.
 
 ### Primeiro administrador
 
@@ -157,7 +233,7 @@ Para a primeira implantação basta **uma instância de API, arquivos estáticos
    }
    ```
 
-   O proxy preserva o caminho e suporta WebSocket; o fallback da SPA permite abrir convites e partidas pelo link direto. Se o proxy tiver limite de corpo, permita pelo menos 16 MB para `POST /api/accounts/banner` e 11 MB para `POST /api/accounts/avatar` (tamanho do arquivo mais a margem do multipart). Não registre query strings de confirmação/recuperação nem códigos de convite nos logs de acesso. Se o proxy não rodar em loopback, configure explicitamente seu IP confiável na API.
+   O proxy preserva o caminho e suporta WebSocket; o fallback da SPA permite abrir salas e partidas pelo link direto. Se o proxy tiver limite de corpo, permita pelo menos 16 MB para `POST /api/accounts/banner` e 11 MB para `POST /api/accounts/avatar` (tamanho do arquivo mais a margem do multipart). Não registre query strings de confirmação/recuperação nem códigos de sala nos logs de acesso. Se o proxy não rodar em loopback, configure explicitamente seu IP confiável na API.
 5. Valide o domínio, certificado, envio/entrega SMTP, uma confirmação, uma recuperação e uma partida em dois navegadores antes de abrir ao público. Monitore falhas de email: a fila de envio é limitada e em memória; após falha ou reinício, o usuário pode pedir reenvio. Mais de uma instância exigiria distribuição das notificações SignalR e chaves compartilhadas.
 
 ## Build e testes
@@ -169,15 +245,17 @@ dotnet build .\Monteverso.slnx -c Release
 dotnet run --project .\tests\Monteverso.Checkers.Tests -c Release
 ```
 
-O segundo comando executa os testes de domínio de damas (um executável de testes, não um projeto VSTest).
+O segundo comando executa os testes de domínio de Damas (um executável de testes, não um projeto VSTest).
 
-Para rodar as regras de rating **sem SQL Server**, inclusive as simulações reproduzíveis com 2, 3 e 8 participantes:
+Para rodar, **sem SQL Server**, as regras de rating (inclusive as simulações reproduzíveis com 2, 3 e 8 participantes) e os testes de arquitetura:
 
 ```powershell
-dotnet test .\tests\Monteverso.IntegrationTests -c Release --filter "FullyQualifiedName~RatingTests"
+dotnet test .\tests\Monteverso.IntegrationTests -c Release --filter "FullyQualifiedName~RatingTests|FullyQualifiedName~ArchitectureTests"
 ```
 
-O comando completo abaixo também verifica HTTP, SignalR, ordenação, fila, prazos, virada de temporada, concorrência e reversão de uma falha de gravação. O cenário de falha adiciona e remove uma restrição somente no catálogo descartável.
+Os [testes de arquitetura](./tests/Monteverso.IntegrationTests/ArchitectureTests.cs) garantem que os jogos dependem só do contrato, que o contrato depende só do runtime, que só o `Program.cs` nomeia um jogo concreto e que o catálogo recusa definições inválidas. Também cobrem o pareamento da fila para mesas de qualquer tamanho.
+
+O comando completo abaixo também verifica HTTP, SignalR, ordenação, fila, salas, prazos, virada de temporada, concorrência e reversão de uma falha de gravação. Ele hospeda ainda um jogo de teste de 3 a 5 jogadores ([BidsGame](./tests/Monteverso.IntegrationTests/BidsGame.cs), em `MultiSeatGameTests`) para provar que a plataforma funciona sem conhecer as regras, e converte dados do modelo anterior com a migração `MultiplayerGames` (`LegacyMigrationTests`). O cenário de falha adiciona e remove uma restrição somente no catálogo descartável.
 
 O teste SQL/HTTP cria um catálogo aleatório `Monteverso_Test_<guid>` e remove **somente esse catálogo** ao final. A conexão padrão de teste é `.\SQLEXPRESS01` com autenticação integrada; para outro SQL de testes, defina `MONTEVERSO_TEST_SQL` (precisa de permissão de criar e excluir o catálogo temporário). O teste não usa o banco da aplicação nem envia email real; captura códigos e links em memória e avança um relógio simulado para validar expiração, limite de tentativas, intervalo e limite horário de reenvio.
 

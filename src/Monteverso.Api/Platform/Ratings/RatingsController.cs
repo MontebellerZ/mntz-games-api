@@ -1,7 +1,7 @@
 using System.ComponentModel.DataAnnotations;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Monteverso.Games.Checkers;
+using Monteverso.Platform.Games;
 
 namespace Monteverso.Platform.Ratings;
 
@@ -12,18 +12,27 @@ public sealed record SeasonEndRequest
 }
 
 [ApiController, Authorize, Route("api")]
-public sealed class RatingsController(IRatingService ratings, ISeasons seasons) : ControllerBase
+public sealed class RatingsController(IRatingService ratings, ISeasons seasons, GameCatalog catalog) : ControllerBase
 {
-    [HttpGet("players/{id}/ratings")]
-    [EndpointSummary("Progress by time category for the current season.")]
-    public Task<PlayerRanksResponse> Profile(string id, CancellationToken ct) =>
-        ratings.Profile(Rhythm.Game, Rhythm.Categories, id, ct);
+    Monteverso.Games.GameInfo Game(string id) => (catalog.Get(id) ?? throw new PlayException(404, "Jogo não encontrado.")).Info;
 
-    [HttpGet("ranking")]
-    [EndpointSummary("Current Damas standings, excluding unfinished placements.")]
-    public Task<StandingsResponse> Ranking(CancellationToken ct, [FromQuery] string category = "Blitz",
-        [FromQuery, Range(1, int.MaxValue / 20)] int page = 1) =>
-        ratings.Standings(Rhythm.Game, Rhythm.Categories, category, page, ct);
+    [HttpGet("players/{id}/ratings/{game}")]
+    [EndpointSummary("Progress in each rating category of a game for the current season.")]
+    public Task<PlayerRanksResponse> Profile(string id, string game, CancellationToken ct)
+    {
+        var info = Game(game);
+        return ratings.Profile(info.Id, [.. info.RatingCategories], id, ct);
+    }
+
+    [HttpGet("games/{game}/ranking")]
+    [EndpointSummary("Current standings of a rating category, excluding unfinished placements. Defaults to the game's first category.")]
+    public Task<StandingsResponse> Ranking(string game, CancellationToken ct, [FromQuery, StringLength(24)] string? category = null,
+        [FromQuery, Range(1, int.MaxValue / 20)] int page = 1)
+    {
+        var info = Game(game);
+        if (info.RatingCategories.Count == 0) throw new PlayException(404, "Este jogo não tem ranking.");
+        return ratings.Standings(info.Id, [.. info.RatingCategories], category ?? info.RatingCategories[0], page, ct);
+    }
 
     [HttpGet("seasons/current")]
     [EndpointSummary("Active season and the current date in Brasília.")]
