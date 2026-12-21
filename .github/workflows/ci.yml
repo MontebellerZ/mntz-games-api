@@ -28,8 +28,8 @@ jobs:
       - name: Build da solução
         run: dotnet build Monteverso.slnx -c Release
 
-      - name: Testes de domínio (Damas)
-        run: dotnet run --project tests/Monteverso.Checkers.Tests -c Release --no-build
+      - name: Testes de regras dos jogos
+        run: dotnet test tests/Monteverso.GameRules.Tests -c Release --no-build
 
       # Disposable SQL Server 2025 that exists only inside this runner. The SA password is
       # generated per run and never stored; the tests create and drop their own catalogs.
