@@ -21,8 +21,9 @@ mntz-games-api/
 ├── src/Monteverso.Ratings/              motor de rating (sem dependências)
 │   └── docs/Regras.md
 ├── tests/
-│   ├── Monteverso.Checkers.Tests/
+│   ├── Monteverso.GameRules.Tests/     regras de Damas e Dixit (xUnit)
 │   └── Monteverso.IntegrationTests/
+├── requests/                           exemplos HTTP para REST Client do VS Code
 ├── docs/
 └── README.md
 ```
@@ -165,7 +166,7 @@ Um jogo é uma biblioteca só com as regras; a plataforma faz o resto. Use [Dama
 3. Em `Info`, declare o `GameInfo`: id (slug minúsculo de até 32 caracteres e **permanente**, porque fica gravado em partidas, salas e ratings), nome, rótulo dos modos, modos e categorias de rating. Cada `GameMode` tem id permanente, nome, categoria (`null` para casual), relógio opcional e `MinSeats`, `MaxSeats` e `QueueSeats` entre 2 e 16. Ajuste `ReconnectWindow`, `FirstTurnGrace` e `AgreedDraws` se os padrões (60 s, 5 s e sem empate por acordo) não servirem.
 4. Registre o jogo no `Program.cs` com `builder.Services.AddSingleton<IGame, NomeGame>()` e adicione o `ProjectReference` em `Monteverso.Api.csproj`. Nada mais muda na API: catálogo, lobby, mesa, histórico e rating funcionam pelo contrato. Uma definição inválida impede a API de iniciar.
 5. No frontend, crie o cliente do jogo com o mesmo id (veja o README do `mntz-games-front`).
-6. Teste as regras em um projeto próprio, como `tests/Monteverso.Checkers.Tests`, e rode os testes de arquitetura.
+6. Adicione testes de regras em `tests/Monteverso.GameRules.Tests`; reserve `tests/Monteverso.IntegrationTests` para fluxos que integrem a plataforma com serviços externos.
 
 Regras do contrato (`src/Monteverso.Games.Abstractions`):
 
@@ -216,7 +217,7 @@ IF NOT EXISTS (SELECT 1 FROM AspNetUserRoles WHERE UserId = @userId AND RoleId =
 COMMIT;
 ```
 
-Saia e entre novamente para renovar o papel `Admin` no cookie do Identity. Em **Ranking → Configurações da temporada**, clique em **Iniciar temporada**. A data final é opcional e pode ser definida ou alterada enquanto a temporada estiver aberta. O último dia é inclusivo (Brasília). A API já grava o início da sucessora à meia-noite do dia seguinte; não depende de um processo agendado. Veja [exemplos HTTP](./ratings.http).
+Saia e entre novamente para renovar o papel `Admin` no cookie do Identity. Em **Ranking → Configurações da temporada**, clique em **Iniciar temporada**. A data final é opcional e pode ser definida ou alterada enquanto a temporada estiver aberta. O último dia é inclusivo (Brasília). A API já grava o início da sucessora à meia-noite do dia seguinte; não depende de um processo agendado. Veja [exemplos HTTP](./requests/ratings.http).
 
 ### Regras de classificação
 
@@ -259,10 +260,10 @@ O build da solução não precisa de banco configurado, SMTP nem frontend:
 
 ```powershell
 dotnet build .\Monteverso.slnx -c Release
-dotnet run --project .\tests\Monteverso.Checkers.Tests -c Release
+dotnet test .\tests\Monteverso.GameRules.Tests -c Release
 ```
 
-O segundo comando executa os testes de domínio de Damas (um executável de testes, não um projeto VSTest).
+O segundo comando executa os testes de regras em memória de Damas e Dixit com xUnit; não requer SQL Server.
 
 Para rodar, **sem SQL Server**, as regras de rating (inclusive as simulações reproduzíveis com 2, 3 e 8 participantes) e os testes de arquitetura:
 

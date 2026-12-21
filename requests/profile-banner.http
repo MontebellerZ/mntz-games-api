@@ -2,7 +2,7 @@
 @session = COLE_O_COOKIE_DA_SESSAO_LOCAL
 @bannerUrl = /api/banners/ID_DO_JOGADOR/ID_DO_BANNER
 
-### Upload (201). Use um banner.jpg local e copie o Location para bannerUrl.
+### Upload (201). Coloque um banner.jpg local na raiz e copie o Location para bannerUrl.
 POST {{baseUrl}}/api/accounts/banner
 Cookie: monteverso.session={{session}}
 X-Monteverso: 1
@@ -12,7 +12,7 @@ Content-Type: multipart/form-data; boundary=MonteversoBanner
 Content-Disposition: form-data; name="image"; filename="banner.jpg"
 Content-Type: image/jpeg
 
-< ./banner.jpg
+< ../banner.jpg
 --MonteversoBanner--
 
 ### Banner atual (200, WebP)
