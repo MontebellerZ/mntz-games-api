@@ -8,6 +8,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Monteverso.IntegrationTests/Monteverso.Integration.csproj" />
-    <Project Path="tests/Monteverso.Checkers.Tests/Checkers.Tests.csproj" />
+    <Project Path="tests/Monteverso.GameRules.Tests/Monteverso.GameRules.Tests.csproj" />
   </Folder>
 </Solution>

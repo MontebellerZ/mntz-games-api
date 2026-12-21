@@ -23,7 +23,7 @@ D = dama; P = pedra. Cores intercambiáveis. A contagem começa **depois** do la
 
 **Limites:** as reivindicações de empate com planilha e árbitro são substituídas pela contagem automática. O módulo não julga conduta, quedas de seta, abandono ou empate por acordo, nem implementa finais de outros regulamentos ou análise teórica de posições.
 
-**Verificação independente** (na raiz do repositório da API, SDK .NET 10): `dotnet run --project .\tests\Monteverso.Checkers.Tests\Checkers.Tests.csproj -c Release`. É um executável sem NuGet externo, banco, API ou navegador.
+**Verificação independente** (na raiz do repositório da API, SDK .NET 10): `dotnet test .\tests\Monteverso.GameRules.Tests -c Release`. Os testes de Damas e Dixit ficam no mesmo projeto xUnit; não iniciam a API nem exigem SQL Server.
 
 ## Competição online
 

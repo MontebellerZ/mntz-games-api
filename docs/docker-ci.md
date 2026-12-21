@@ -54,10 +54,10 @@ O container **não** aplica migrações. Aplique-as uma vez por versão, com bac
 
 ## CI (`.github/workflows/ci.yml`)
 
-Executa em Pull Requests para `PRD`, com permissão `contents: read`, e nunca publica imagens:
+Executa em Pull Requests para `DEV` ou `PRD`, com permissão `contents: read`, e nunca publica imagens:
 
 1. `dotnet build Monteverso.slnx -c Release`;
-2. `dotnet run --project tests/Monteverso.Checkers.Tests` (executável de testes de Damas);
+2. `dotnet test tests/Monteverso.GameRules.Tests` (regras de Damas e Dixit, sem banco);
 3. `dotnet test tests/Monteverso.IntegrationTests` com um SQL Server 2025 descartável;
 4. build da imagem Docker sem push.
 
