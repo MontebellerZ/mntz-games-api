@@ -226,6 +226,8 @@ Saia e entre novamente para renovar o papel `Admin` no cookie do Identity. Em **
 
 ## Publicar com um domínio
 
+A imagem Docker, os workflows de CI/CD e os requisitos do proxy Caddy estão em [docs/docker-ci.md](./docs/docker-ci.md).
+
 Para a primeira implantação basta **uma instância de API, arquivos estáticos e SQL Server**. Não é necessário Redis. Faça backup do banco, teste a restauração e persista o diretório de chaves de Data Protection da conta que roda a API (cookies e os códigos de email pendentes dependem dele).
 
 1. O frontend gera os arquivos estáticos em seu próprio repositório. Aqui, gere o backend com `dotnet publish .\src\Monteverso.Api -c Release -o .\publish\api`. Use um serviço para manter a API ativa, como systemd ou um serviço Windows; não use `dotnet run` em produção.

@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [PRD]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build e testes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build da solução
+        run: dotnet build Monteverso.slnx -c Release
+
+      - name: Testes de domínio (Damas)
+        run: dotnet run --project tests/Monteverso.Checkers.Tests -c Release --no-build
+
+      # Disposable SQL Server 2025 that exists only inside this runner. The SA password is
+      # generated per run and never stored; the tests create and drop their own catalogs.
+      - name: Iniciar SQL Server 2025 descartável
+        shell: bash
+        run: |
+          set -euo pipefail
+          MSSQL_SA_PASSWORD="Ci1!$(openssl rand -hex 24)"
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+          export MSSQL_SA_PASSWORD
+          container=$(docker run -d --name monteverso-ci-sql \
+            -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD \
+            -p 127.0.0.1::1433 mcr.microsoft.com/mssql/server:2025-latest)
+          for _ in $(seq 1 60); do
+            if docker logs "$container" 2>&1 | grep -q "SQL Server is now ready for client connections"; then
+              port=$(docker port "$container" 1433/tcp | head -n1 | sed 's/.*://')
+              connection="Server=127.0.0.1,$port;User ID=sa;Password=$MSSQL_SA_PASSWORD;Encrypt=True;TrustServerCertificate=True"
+              echo "::add-mask::$connection"
+              echo "MONTEVERSO_TEST_SQL=$connection" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 3
+          done
+          docker logs "$container" 2>&1 | tail -n 50
+          echo "::error::SQL Server de teste não ficou disponível."
+          exit 1
+
+      - name: Testes de integração
+        run: dotnet test tests/Monteverso.IntegrationTests -c Release --no-build
+
+      - name: Remover SQL Server descartável
+        if: always()
+        run: docker rm -f monteverso-ci-sql || true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Validar Dockerfile
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          tags: monteverso-api:ci
