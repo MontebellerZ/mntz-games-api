@@ -1,0 +1,2 @@
+### Totais de salas abertas por jogo, sem dados dos jogadores
+GET http://localhost:5080/api/lobby/rooms/counts

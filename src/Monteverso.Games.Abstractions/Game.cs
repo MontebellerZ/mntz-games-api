@@ -29,17 +29,19 @@ public abstract class Game<TState, TAction> : IGame where TState : class where T
     GameStep<string> IGame.Start(GameStart start) => Encode(Start(start));
     GameStep<string> IGame.Act(GameContext<string> context, JsonElement action) => Encode(Act(Decode(context), Parse(action)));
     GameStep<string> IGame.Timeout(GameContext<string> context) => Encode(Timeout(Decode(context)));
+    public virtual GameSchedule? Schedule(string state) => null;
     GameStep<string> IGame.Leave(GameContext<string> context) => Encode(Leave(Decode(context)));
     object IGame.View(GameSight<string> sight) =>
         View(new GameSight<TState>(Read(sight.State), sight.Mode, sight.Seat, sight.Seats, sight.Awaiting, sight.Finished));
 
-    static TState Read(string state) => JsonSerializer.Deserialize<TState>(state, StateJson)
+    protected static TState Read(string state) => JsonSerializer.Deserialize<TState>(state, StateJson)
         ?? throw new InvalidDataException($"Empty {typeof(TState).Name}.");
 
-    static GameContext<TState> Decode(GameContext<string> c) => new(Read(c.State), c.Mode, c.Seat, c.Seats, c.Active, c.Random);
+    static GameContext<TState> Decode(GameContext<string> c) => new(Read(c.State), c.Mode, c.Seat, c.Seats, c.Active, c.Random, c.Now, c.Disconnected);
 
     static GameStep<string> Encode(GameStep<TState> step) =>
-        new(JsonSerializer.Serialize(step.State, StateJson), step.Awaiting, step.End) { Timers = step.Timers, TurnEnded = step.TurnEnded };
+        new(JsonSerializer.Serialize(step.State, StateJson), step.Awaiting, step.End)
+        { Timers = step.Timers, TurnEnded = step.TurnEnded, AbandonSeat = step.AbandonSeat };
 
     static TAction Parse(JsonElement action)
     {

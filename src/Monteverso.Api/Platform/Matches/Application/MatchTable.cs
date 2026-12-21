@@ -15,6 +15,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
     Func<string, bool, DateTimeOffset?> offlineSince)
 {
     readonly MatchSeat[] seats = Ordered(match);
+    GameSchedule? scheduleInfo = game.Schedule(match.StateJson);
 
     public Match Match => match;
     public IGame Game => game;
@@ -41,7 +42,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
     {
         if (users.Count < mode.MinSeats || users.Count > mode.MaxSeats || users.Distinct().Count() != users.Count)
             throw new InvalidOperationException($"{game.Info.Id}/{mode.Id} cannot seat {users.Count} distinct players.");
-        var step = game.Start(new GameStart(mode, users.Count, random));
+        var step = game.Start(new GameStart(mode, users.Count, random, now));
         if (step.End is not null) throw new InvalidOperationException($"{game.Info.Id} ended the match on start.");
         var match = new Match
         {
@@ -53,7 +54,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
             }).ToList()
         };
         var table = new MatchTable(match, game, mode, random, (_, _) => null);
-        table.Validate(step);
+        table.Validate(step, table.scheduleInfo, now);
         table.SetTimers(step);
         // The first timed turn starts after a short grace, so a slow connection does not lose time loading the table.
         if (step.Awaiting.Any(seat => table.seats[seat].ClockMs is not null)) match.TurnStartedAt = now + game.Info.FirstTurnGrace;
@@ -61,17 +62,18 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
         return match;
     }
 
-    GameContext<string> Context(int seat) =>
-        new(match.StateJson, mode, seat, seats.Length, Playing.Select(s => s.Seat).ToArray(), random);
+    GameContext<string> Context(int seat, DateTimeOffset now, bool disconnected = false) =>
+        new(match.StateJson, mode, seat, seats.Length, Playing.Select(s => s.Seat).ToArray(), random, now, disconnected);
 
-    void Validate(GameStep<string> step)
+    void Validate(GameStep<string> step, GameSchedule? schedule, DateTimeOffset now)
     {
         string? problem = null;
         var playing = Playing.Select(s => s.Seat).ToHashSet();
         if (step.State is null) problem = "no state";
         else if (step.Awaiting is null || step.Awaiting.Distinct().Count() != step.Awaiting.Count || !step.Awaiting.All(playing.Contains))
             problem = "awaiting must list distinct seats that are still playing";
-        else if (step.End is null && step.Awaiting.Count == 0) problem = "a running match must await at least one seat";
+        else if (step.End is null && step.Awaiting.Count == 0 && !(schedule?.Deadline > now))
+            problem = "a running match must await a seat or a future table deadline";
         else if (step.Timers?.Any(t => t.Key < 0 || t.Key >= seats.Length || t.Value <= TimeSpan.Zero) == true)
             problem = "timers must be positive and target existing seats";
         else if (step.End is { } end)
@@ -102,7 +104,16 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
     /// <param name="actor">Seat whose action produced the step; null for timeouts and departures.</param>
     void Apply(GameStep<string> step, int? actor, DateTimeOffset now)
     {
-        Validate(step);
+        if (step.AbandonSeat is int removed)
+        {
+            if (!game.Info.VoteOnAbandonment || !Playing.Any(s => s.Seat == removed))
+                throw new InvalidOperationException("Invalid departure vote.");
+            match.StateJson = step.State;
+            Leave(seats[removed], true, now);
+            return;
+        }
+        var nextSchedule = game.Schedule(step.State);
+        Validate(step, nextSchedule, now);
         // The turn now starts at now, unless the opening grace is still running: an early action of one seat must not
         // cut it short for the others.
         Debit(now);
@@ -114,12 +125,18 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
             seats[a].ClockMs = ms + Ms(clock.Increment);
         foreach (var s in seats)
         {
+            if (game.Info.VoteOnAbandonment && (step.Timers is not null || !awaiting.Contains(s.Seat)))
+            {
+                s.ClockMs = null;
+                s.AwaitedSince = null;
+            }
             if (!awaiting.Contains(s.Seat)) s.AwaitedSince = null;
             // A seat that keeps waiting without acting keeps its abandonment count; acting restarts it.
             else if (s.AwaitedSince is null || s.Seat == actor) s.AwaitedSince = turnStart;
         }
         SetTimers(step);
         match.StateJson = step.State;
+        scheduleInfo = nextSchedule;
         if (step.End is { } end) Finish(end, now);
     }
 
@@ -130,7 +147,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
 
     SeatLimit? LimitOf(MatchSeat seat, bool schedule)
     {
-        if (!Awaited(seat)) return null;
+        if (!Awaited(seat) || scheduleInfo?.Overdue.Contains(seat.Seat) == true) return null;
         DateTimeOffset? clockAt = seat.ClockMs is long ms ? match.TurnStartedAt.AddMilliseconds(ms) : null;
         if (offlineSince(seat.UserId, schedule) is not { } since)
             return clockAt is { } c ? new(c, seat.Seat, false) : null;
@@ -142,7 +159,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
     public SeatLimit? Limit(bool schedule = false)
     {
         if (Finished) return null;
-        SeatLimit? earliest = null;
+        SeatLimit? earliest = scheduleInfo?.Deadline is { } deadline ? new(deadline, -1, false) : null;
         foreach (var seat in seats)
             if (LimitOf(seat, schedule) is { } limit && (earliest is null || limit.At < earliest.Value.At)) earliest = limit;
         return earliest;
@@ -168,21 +185,22 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
             var limit = Limit(schedule: true);
             // A late reconnection must not cancel an abandonment the deadline worker has not processed yet.
             if (round == 0 && match.Deadline is { } pending && pending <= now && (limit is null || limit.Value.At > pending)
-                && match.DeadlineSeat is int gone && gone < seats.Length && Awaited(seats[gone]))
+                && match.DeadlineSeat is int gone && gone >= 0 && gone < seats.Length && Awaited(seats[gone]))
                 limit = new SeatLimit(pending, gone, true);
             if (limit is not { } due || due.At > now) break;
-            if (due.Abandon) Leave(seats[due.Seat], abandoned: true, due.At);
-            else Timeout(due.Seat, due.At);
+            if (due.Abandon && !game.Info.VoteOnAbandonment) Leave(seats[due.Seat], abandoned: true, due.At);
+            else Timeout(due.Seat, due.At, due.Abandon);
             changed = true;
         }
         return changed;
     }
 
-    void Timeout(int seat, DateTimeOffset at)
+    void Timeout(int seat, DateTimeOffset at, bool disconnected)
     {
         Debit(at);
-        Apply(game.Timeout(Context(seat)), null, at);
-        if (!Finished && Awaited(seats[seat]) && seats[seat].ClockMs <= 0)
+        if (disconnected) seats[seat].ClockMs = null;
+        Apply(game.Timeout(Context(seat, at, disconnected)), null, at);
+        if (seat >= 0 && !game.Info.VoteOnAbandonment && !Finished && Awaited(seats[seat]) && seats[seat].ClockMs <= 0)
             throw new InvalidOperationException($"{game.Info.Id} kept awaiting seat {seat} after its time ran out.");
     }
 
@@ -192,7 +210,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
         GameStep<string> step;
         try
         {
-            step = game.Act(Context(seat.Seat), action);
+            step = game.Act(Context(seat.Seat, now), action);
         }
         catch (GameRuleException ex)
         {
@@ -201,7 +219,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
         Apply(step, seat.Seat, now);
         foreach (var s in seats)
         {
-            if (s != seat) s.DrawOffered = false;
+            if (s != seat && !game.Info.VoteOnAbandonment) s.DrawOffered = false;
             s.DrawDeclined = false;
         }
     }
@@ -211,7 +229,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
     {
         Debit(at);
         seat.LeftAt = at;
-        seat.Abandoned = abandoned;
+        seat.Abandoned = game.Info.VoteOnAbandonment ? !seats.Any(s => s.Abandoned) : abandoned;
         seat.AwaitedSince = null;
         foreach (var s in seats) s.DrawOffered = s.DrawDeclined = false;
         var playing = Playing;
@@ -222,7 +240,7 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
             Finish(new GameEnd(results.ToArray(), abandoned ? "Abandono por desconexão" : "Desistência"), at);
             return;
         }
-        Apply(game.Leave(Context(seat.Seat)), null, at);
+        Apply(game.Leave(Context(seat.Seat, at)), null, at);
     }
 
     /// <summary>Seats that left share the last place. The others keep the game's order, re-ranked among themselves.</summary>
@@ -235,6 +253,8 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
             var result = end.Seats[s.Seat];
             (s.Place, s.Outcome) = s.LeftAt is not null ? (playing.Count + 1, GameOutcome.Loss)
                 : (1 + playing.Count(o => end.Seats[o.Seat].Place < result.Place), result.Outcome);
+            if (game.Info.VoteOnAbandonment && s.LeftAt is not null && !s.Abandoned)
+                (s.Place, s.Outcome) = (null, GameOutcome.Draw);
             s.AwaitedSince = null;
             s.DrawOffered = s.DrawDeclined = false;
         }
@@ -254,7 +274,8 @@ public sealed class MatchTable(Match match, IGame game, GameMode mode, IGameRand
         var others = Playing.Where(s => s != seat).ToArray();
         if (others.All(o => o.DrawOffered))
         {
-            Finish(GameEnd.Draw(seats.Length, "Empate por acordo"), now);
+            if (game.Info.VoteOnAbandonment) match.Category = null;
+            Finish(GameEnd.Draw(seats.Length, game.Info.VoteOnAbandonment ? "Desistência coletiva" : "Empate por acordo"), now);
             return;
         }
         if (others.Any(o => o.DrawDeclined))

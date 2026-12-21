@@ -187,6 +187,7 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
     public Task<LobbyView> Queue(string user, string gameId, string modeId, CancellationToken ct)
     {
         var (game, mode) = catalog.Find(gameId, modeId);
+        if (mode.BaseModeId is not null) throw new PlayException(400, "Esta opção só está disponível em salas.");
         return RunFor(user, async (now, _) =>
         {
             if (await Playing(user, ct)) throw new PlayException(409, "Você já está em uma partida.");
@@ -242,13 +243,22 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
         if (await RoomOf(user, ct) is not null) notify.UnionWith(await LobbyMembership.Withdraw(db, [user], now, ct));
     }, ct);
 
-    public async Task<IReadOnlyList<PublicRoomView>> PublicRooms(string? gameId, CancellationToken ct)
+    IQueryable<LobbyRoom> OpenRooms()
     {
         var now = clock.GetUtcNow();
+        return db.Rooms.AsNoTracking().Where(r => r.Public && r.HostId != null && r.CheckDeadline == null
+            && r.Members.Count < r.Capacity && r.Members.Any(m => m.UserId == r.HostId && m.ExpiresAt > now));
+    }
+
+    public Task<Dictionary<string, int>> OpenRoomCounts(CancellationToken ct) =>
+        OpenRooms().GroupBy(r => r.Game).Select(group => new { Game = group.Key, Count = group.Count() })
+            .ToDictionaryAsync(row => row.Game, row => row.Count, ct);
+
+    public async Task<IReadOnlyList<PublicRoomView>> PublicRooms(string? gameId, CancellationToken ct)
+    {
         return await (
-            from r in db.Rooms.AsNoTracking()
-            where r.Public && r.HostId != null && r.CheckDeadline == null && (gameId == null || r.Game == gameId)
-                && r.Members.Count < r.Capacity && r.Members.Any(m => m.UserId == r.HostId && m.ExpiresAt > now)
+            from r in OpenRooms()
+            where gameId == null || r.Game == gameId
             join host in db.Users on r.HostId equals host.Id
             orderby r.CreatedAt, r.Code
             select new PublicRoomView(r.Code, r.Game, r.Mode, r.Capacity, r.Members.Count, host.DisplayName,

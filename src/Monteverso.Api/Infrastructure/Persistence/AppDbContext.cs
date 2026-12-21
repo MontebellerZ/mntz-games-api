@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using Monteverso.Platform.Accounts;
+using Monteverso.Platform.Games;
 using Monteverso.Platform.Lobby;
 using Monteverso.Platform.Matches;
 using Monteverso.Platform.Ratings;
@@ -18,6 +19,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
     public DbSet<PlayerRating> Ratings => Set<PlayerRating>();
     public DbSet<RatingCenter> RatingCenters => Set<RatingCenter>();
     public DbSet<AccountChallenge> AccountChallenges => Set<AccountChallenge>();
+    public DbSet<FavoriteGame> FavoriteGames => Set<FavoriteGame>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -35,6 +37,11 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         // Case-insensitive, so "Ana" and "ana" can never coexist.
         player.Property(u => u.DisplayName).UseCollation("Latin1_General_100_CI_AS_SC");
         player.HasIndex(u => u.DisplayName).IsUnique();
+
+        var favorite = builder.Entity<FavoriteGame>();
+        favorite.HasKey(f => new { f.UserId, f.Game });
+        favorite.HasOne<AppUser>().WithMany().HasForeignKey(f => f.UserId).OnDelete(DeleteBehavior.Cascade);
+        favorite.Property(f => f.Game).HasMaxLength(32);
 
         var season = builder.Entity<Season>();
         season.Property(s => s.Id).ValueGeneratedNever();

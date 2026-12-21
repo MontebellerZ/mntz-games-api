@@ -17,6 +17,7 @@ mntz-games-api/
 │   └── Infrastructure/
 ├── src/Monteverso.Games.Abstractions/   contrato IGame (sem dependências)
 ├── src/Monteverso.Games.Checkers/       Damas: CheckersGame e Domain/ (motor e Regras.md)
+├── src/Monteverso.Games.Dixit/          Dixit: cartas, rodadas, pontos e votações
 ├── src/Monteverso.Ratings/              motor de rating (sem dependências)
 │   └── docs/Regras.md
 ├── tests/
@@ -86,11 +87,12 @@ A configuração conjunta está em `.vscode/launch.json` e `.vscode/tasks.json` 
 
 ## Jogar
 
-A plataforma não conhece as regras de nenhum jogo. Ela guarda o estado que o jogo devolve, controla quem é aguardado e por quanto tempo, e entrega a cada pessoa somente o que o jogo permite ver. Tudo abaixo vale para qualquer jogo; o que é próprio de Damas está em [Damas](#damas).
+A plataforma guarda o estado que o jogo devolve, controla quem é aguardado e por quanto tempo, e entrega a cada pessoa somente o que o jogo permite ver. As regras específicas, inclusive as exceções às regras de saída e tempo, estão em [Damas](#damas) e [Dixit](#dixit).
 
 ### Catálogo
 
-- `GET /api/games` (sem sessão) lista os jogos registrados em ordem de nome, com `id`, `name`, `modeLabel` (como a interface chama os modos; em Damas, "Ritmo"), `modes`, `categories` e `agreedDraws`. Cada modo traz `id`, `name`, `category`, `clock` (`initialMs` e `incrementMs`; `null` sem relógio), `minSeats`, `maxSeats` e `queueSeats`.
+- `GET /api/games` lista os jogos registrados em ordem de nome, com `id`, `name`, `modeLabel` (como a interface chama os modos; em Damas, "Ritmo"), `modes`, `categories`, `agreedDraws` e `favorite` (da conta atual, sempre `false` sem sessão). Cada modo traz `id`, `name`, `category`, `clock` (`initialMs` e `incrementMs`; `null` sem relógio), `minSeats`, `maxSeats` e `queueSeats`.
+- `PUT /api/games/{game}/favorite` adiciona o jogo aos favoritos da conta e `DELETE` no mesmo endereço o remove. Ambos exigem sessão, são idempotentes e retornam `204` (`400` para jogo desconhecido). A alteração notifica as sessões da mesma conta. Aplique a migração `FavoriteGames` antes de iniciar a nova versão da API.
 - Um modo sem `category` é casual: não vale rating e a fila não usa MMR. Modos com a mesma categoria compartilham o rating.
 - Um jogo ou modo desconhecido responde `400` ("Jogo desconhecido." ou "{modeLabel} desconhecido.").
 
@@ -100,6 +102,7 @@ A plataforma não conhece as regras de nenhum jogo. Ela guarda o estado que o jo
 - **Fila**: `POST /api/lobby/queue` com `{ game, mode }` entra (ou renova o mesmo ticket) e `DELETE /api/lobby/queue` sai. Cada par jogo/modo tem sua fila, que forma mesas de `queueSeats` jogadores. O ticket mais antigo é a âncora e procura o grupo com a menor diferença de MMR na categoria; a diferença aceita começa em 100 e cresce 5 por segundo de espera da âncora, e após 90 segundos qualquer grupo serve. Em modos casuais e antes da primeira temporada vale a ordem de chegada. Enquanto a temporada anterior tiver partidas abertas na categoria, a fila aguarda.
 - **Proposta da fila**: o grupo formado recebe uma proposta (`room.proposal = true`) que não revela os outros jogadores. Cada um confirma em **60 segundos** com `POST /api/lobby/ready` ou recusa com `POST /api/lobby/decline`. Quando todos confirmam, a partida começa. Quem recusa ou deixa o prazo passar sai da fila; quem confirmou volta a ela com o horário original de entrada.
 - **Salas**: `POST /api/lobby/rooms` com `{ game, mode, seats?, public }` cria uma sala com `seats` lugares (entre `minSeats` e `maxSeats`; padrão, o máximo do modo). O link leva um código de 48 caracteres hexadecimais e vale enquanto o anfitrião estiver na sala: até **1 dia** na sala por link, enquanto a sala pública expira como a fila, depois de 90 segundos sem presença do anfitrião. Antes de entrar, `GET /api/lobby/rooms/{code}` mostra anfitrião, jogo, modo, lugares e membros (`410` se a sala não existir mais). `POST /api/lobby/rooms/{code}/join` entra e `DELETE /api/lobby/room` sai; se quem sai é o anfitrião, a sala fecha. `GET /api/lobby/rooms?game=` lista até 50 salas públicas com lugar livre, da mais antiga para a mais nova.
+- **Totais por jogo**: `GET /api/lobby/rooms/counts` é público e retorna apenas os totais por identificador, por exemplo `{ "damas": 2 }`. Jogos ausentes têm zero salas abertas. A contagem não tem o limite de 50 da lista e considera apenas salas públicas com anfitrião ativo, lugar livre e sem confirmação em andamento.
 - **Início de uma sala**: com pelo menos `minSeats` membros, o anfitrião chama `POST /api/lobby/room/start` e os demais confirmam com `ready` em 60 segundos. Quem não confirma sai da sala, e o anfitrião pode iniciar de novo. Se o anfitrião recusar (`decline`), a confirmação é cancelada; se outro membro recusar, ele sai da sala.
 - **Exclusividade**: cada jogador fica em uma fila ou sala por vez e em uma partida por vez. Entrar em uma sala pelo link sai da fila e de outra sala; para entrar na fila ou criar uma sala, cancele antes a espera atual (senão, `409`).
 - **Presença no lobby**: a interface chama `POST /api/lobby/presence` periodicamente. Ticket e lugar em sala expiram depois de **90 segundos** sem renovação, exceto o anfitrião da sala por link. Partidas, salas e tickets ficam no banco e sobrevivem ao reinício da API.
@@ -128,6 +131,18 @@ A plataforma não conhece as regras de nenhum jogo. Ela guarda o estado que o jo
 - Damas permite empate por acordo e usa as tolerâncias padrão: 5 segundos de carência e 60 segundos para reconectar.
 - O [perfil de regras](./src/Monteverso.Games.Checkers/Domain/Regras.md) identifica o regulamento brasileiro utilizado, como são contadas repetições e finais empatados, e quais procedimentos presenciais não se aplicam a uma partida online.
 
+### Dixit
+
+- `dixit`: `casual`, `casual-tempo`, `ranqueada` e `ranqueada-tempo`. A fila reúne 4 jogadores para 30 pontos. Salas aceitam 3 a 8 jogadores e metas de 20, 30, 45, 60 ou 100 pontos. As variantes exclusivas de sala têm `baseModeId` e sufixo de pontuação (ex.: `ranqueada-tempo-45`). `targetScore` é a meta; `phaseClock` descreve os prazos, sem relógio cumulativo. Todas as ranqueadas usam `Geral`.
+- A criação sorteia o narrador e a semente pública `boardSeed` do percurso. Em `colors` todos têm **30 s completos**, mesmo sem relógio, para escolher ou trocar de cor (`action: { "kind": "color", "color": 3 }`, índice de 0 a 9). O cliente omite `version` nessa fase simultânea; a mesa rejeita cores já ocupadas e sorteia, sem repetição, as que faltarem em `colorEndsAt`.
+- Em `deal`, a distribuição ou reposição percorre os lugares ativos, uma carta por vez a partir do narrador. São 6 das 84 cartas por pessoa, ou 7 com 3 jogadores. `deal.order`, os tempos de animação, `handCounts`, `deckCount`, `discardCount` e `plays` permitem animar sem expor cartas de outras mãos. Se faltar carta, a distribuição indica em `shuffleAfter` quando reembaralhar o descarte.
+- Em `clue` envie `{ "kind": "clue", "cards": [12], "clue": "Amanhecer" }`. Em `play` os demais enviam `{ "kind": "play", "cards": [7] }` (duas cartas distintas com 3 jogadores). Em `vote`, após a mistura, envie `{ "kind": "vote", "card": 12 }`. Use os IDs recebidos, não a posição visual. O narrador não vota e ninguém vota em carta própria. `hand`, `own` e `vote` são privados.
+- Para enviar cartas ou votos simultaneamente, inclua `clueAt` na ação `play` ou `vote`, copiando `plays[0].at` sem arredondar, e omita `version`. Assim uma jogada de outro participante não invalida a sua, mas uma pista diferente gera `409`. Em mesas antigas sem esse horário, use `version`.
+- Ao último voto, `previous` e `history` mostram autorias, votos, ganhos e bônus. Se todos ou ninguém acertar, cada não narrador ganha 2. Caso contrário, narrador e acertadores ganham 3 (4 com 3 jogadores). Cada voto recebido por um não narrador vale mais 1. Em `reveal` a mesa mantém as cartas e reserva 750 ms por voto, depois **10 s** de `resultsAt` a `endsAt`. Só então recolhe as cartas, gira a narração e repõe as mãos. Na rodada final, a classificação fica definida já no último voto: todos que alcançarem a meta empatam em primeiro, sem truncar os pontos em `scores`.
+- Com relógio: 90 s para a pista **após a distribuição**, 60 s para entregar **a partir da pista**, sem depender da confirmação local, e 45 s para votar. Com `voteOnAbandonment`, esgotar o prazo individual ou ficar 60 s desconectado enquanto aguardado habilita a proposta de eliminação, sem derrota automática.
+- Para um lugar atrasado, envie `{ "kind": "warn", "target": 2 }`, aguarde 15 s e confirme com `{ "kind": "open", "target": 2 }`. O proponente vota sim. Os demais, exceto o alvo, têm 15 s para enviar `{ "kind": "ballot", "target": 2, "yes": true }`. A maioria absoluta dos elegíveis elimina. Se falhar, espere 60 s; cada falha reduz o mínimo em um, até 1, para o mesmo atraso. A jogada do alvo cancela a proposta.
+- A primeira saída individual (`/resign` ou eliminação) conta como abandono. Na ranqueada, os demais empatam em primeiro e o abandono recebe a penalidade de rating. Na casual, com ao menos 3 restantes, a rodada incompleta é anulada e a maioria pode continuar em até 30 s (`{ "kind": "ballot", "target": null, "yes": true }`). Sem maioria ou com menos de 3, os restantes dividem a vitória. Saídas posteriores não recebem penalidade. `/draw` propõe ou aceita a desistência coletiva: unanimidade encerra sem rating; `/draw/decline` recusa.
+
 ### Migração para vários jogos
 
 A migração `MultiplayerGames` substitui as tabelas exclusivas de Damas pelo modelo genérico **sem descartar dados**:
@@ -154,7 +169,7 @@ Um jogo é uma biblioteca só com as regras; a plataforma faz o resto. Use [Dama
 
 Regras do contrato (`src/Monteverso.Games.Abstractions`):
 
-- O jogo é um singleton sem estado. Cada chamada recebe o estado e devolve um `GameStep` com o novo estado, os lugares aguardados e, ao terminar, um `GameEnd` com colocação e resultado de cada lugar (`Winner`, `Draw` e `Ranked` cobrem os casos comuns; colocações empatadas se repetem, como 1, 1, 3). A plataforma recusa passos inconsistentes, como não aguardar ninguém numa partida em andamento ou dar vitória a quem não ficou em primeiro.
+- O jogo é um singleton sem estado. Cada chamada recebe o estado e devolve um `GameStep` com o novo estado, os lugares aguardados e, ao terminar, um `GameEnd` com colocação e resultado de cada lugar (`Winner`, `Draw` e `Ranked` cobrem os casos comuns; colocações empatadas se repetem, como 1, 1, 3). Uma partida ativa só pode ficar sem lugares aguardados quando `Schedule` informa um prazo futuro da mesa. Use `GameStart.Now` ou `GameContext.Now` como referência. Ao vencer esse prazo, `Timeout` recebe `Seat = -1`.
 - O estado é gravado em JSON com os nomes das propriedades em PascalCase: renomear ou remover uma propriedade exige migrar as partidas gravadas. As ações chegam em camelCase, e uma ação malformada vira `422`. Recuse jogadas com `GameRuleException`: `409` quando `conflict` é verdadeiro (por exemplo, fora de hora) e `422` nos demais casos.
 - Esconda a informação privada em `View`, que recebe o lugar de quem lê (`null` para espectadores) e se a partida terminou. O estado completo nunca vai ao cliente.
 - Para ações simultâneas, devolva vários lugares em `Awaiting`. Para prazo por fase, use `Timers`, que dão um tempo novo a lugares específicos. `TurnEnded` controla o incremento do relógio quando o mesmo lugar continua aguardado. `Timeout` deve parar de aguardar o lugar ou dar-lhe um novo prazo; com relógio de xadrez, o tempo daquele lugar acabou para o resto da partida.

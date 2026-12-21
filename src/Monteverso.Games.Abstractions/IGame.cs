@@ -35,6 +35,9 @@ public sealed record GameStep<TState>(TState State, IReadOnlyList<int> Awaiting,
 {
     public IReadOnlyDictionary<int, TimeSpan>? Timers { get; init; }
 
+    /// <summary>Seat removed by a successful vote. The platform records the departure and calls Leave.</summary>
+    public int? AbandonSeat { get; init; }
+
     /// <summary>
     /// Whether the action completed the actor's turn, which earns the mode's clock increment. When null, the turn is
     /// complete once the actor is no longer awaited. Set it to true when the actor is awaited again right away, as the
@@ -50,13 +53,17 @@ public interface IGameRandom
     int Next(int maxExclusive);
 }
 
-public sealed record GameStart(GameMode Mode, int Seats, IGameRandom Random);
+public sealed record GameStart(GameMode Mode, int Seats, IGameRandom Random, DateTimeOffset Now = default);
+
+/// <summary>Deadline shared by the table, and overdue seats still allowed to act without another timeout.</summary>
+public sealed record GameSchedule(DateTimeOffset? Deadline, IReadOnlyCollection<int> Overdue);
 
 /// <summary>
 /// A request to change the match on behalf of <see cref="Seat"/>. <see cref="Active"/> lists the seats still playing,
 /// in seat order; seats that left are never active again.
 /// </summary>
-public sealed record GameContext<TState>(TState State, GameMode Mode, int Seat, int Seats, IReadOnlyList<int> Active, IGameRandom Random);
+public sealed record GameContext<TState>(TState State, GameMode Mode, int Seat, int Seats, IReadOnlyList<int> Active, IGameRandom Random,
+    DateTimeOffset Now = default, bool Disconnected = false);
 
 /// <summary>What a seat (or a spectator when <see cref="Seat"/> is null) is allowed to see. Hide private information here.</summary>
 public sealed record GameSight<TState>(TState State, GameMode Mode, int? Seat, int Seats, IReadOnlyList<int> Awaiting, bool Finished);
@@ -83,11 +90,14 @@ public interface IGame
     GameStep<string> Act(GameContext<string> context, JsonElement action);
 
     /// <summary>
-    /// The awaited <see cref="GameContext{TState}.Seat"/> ran out of time. It must stop being awaited or get a new timer.
+    /// The awaited seat ran out of time, or Seat is -1 for a table deadline. Games with departure votes may
+    /// keep an overdue player awaited without a running timer.
     /// With a chess clock (<see cref="GameMode.Clock"/>) the seat has no time left for the rest of the match: end the
     /// match or never await it again.
     /// </summary>
     GameStep<string> Timeout(GameContext<string> context);
+
+    GameSchedule? Schedule(string state) => null;
 
     /// <summary>
     /// <see cref="GameContext{TState}.Seat"/> resigned or abandoned and at least two seats remain active. The game decides

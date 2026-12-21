@@ -7,6 +7,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Monteverso.Games;
 using Monteverso.Games.Checkers;
+using Monteverso.Games.Dixit;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform;
 using Monteverso.Platform.Accounts;
@@ -58,7 +59,9 @@ builder.Services.AddAccountModule();
 builder.Services.AddSingleton(TimeProvider.System);
 // Games: the only place that knows the concrete implementations. Every other component depends on IGame.
 builder.Services.AddSingleton<IGame, CheckersGame>();
+builder.Services.AddSingleton<IGame, DixitGame>();
 builder.Services.AddSingleton<GameCatalog>();
+builder.Services.AddScoped<IFavoriteGames, FavoriteGames>();
 builder.Services.AddSingleton<IGameRandom, SystemGameRandom>();
 builder.Services.AddScoped<LobbyService>();
 builder.Services.AddScoped<MatchService>();

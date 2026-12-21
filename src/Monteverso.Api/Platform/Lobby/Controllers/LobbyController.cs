@@ -32,6 +32,10 @@ public sealed class LobbyController(LobbyService lobby) : ControllerBase
     [EndpointSummary("Public rooms still gathering players, oldest first.")]
     public Task<IReadOnlyList<PublicRoomView>> PublicRooms(string? game, CancellationToken ct) => lobby.PublicRooms(game, ct);
 
+    [HttpGet("rooms/counts"), AllowAnonymous]
+    [EndpointSummary("Number of joinable public rooms per game, without the room list limit.")]
+    public Task<Dictionary<string, int>> OpenRoomCounts(CancellationToken ct) => lobby.OpenRoomCounts(ct);
+
     [HttpGet("rooms/{code}")]
     public Task<RoomDetails> Details(string code, CancellationToken ct) => lobby.Details(Player, code, ct);
 

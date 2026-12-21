@@ -287,6 +287,20 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                     b.ToTable("AspNetUsers", (string)null);
                 });
 
+            modelBuilder.Entity("Monteverso.Platform.Games.FavoriteGame", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("Game")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.HasKey("UserId", "Game");
+
+                    b.ToTable("FavoriteGames");
+                });
+
             modelBuilder.Entity("Monteverso.Platform.Lobby.LobbyRoom", b =>
                 {
                     b.Property<Guid>("Id")
@@ -663,6 +677,15 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                 });
 
             modelBuilder.Entity("Monteverso.Platform.Accounts.AccountChallenge", b =>
+                {
+                    b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Monteverso.Platform.Games.FavoriteGame", b =>
                 {
                     b.HasOne("Monteverso.Platform.Accounts.AppUser", null)
                         .WithMany()

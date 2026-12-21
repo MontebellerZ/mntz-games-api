@@ -18,6 +18,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Monteverso.Infrastructure.Persistence;
 using Monteverso.Platform.Accounts;
+using Monteverso.Platform.Lobby;
 using Monteverso.Platform.Ratings;
 using SkiaSharp;
 using Xunit;
@@ -363,6 +364,68 @@ public sealed partial class OnlineGameTests
     }
 
     [Fact]
+    public async Task OpenRoomCountsGroupOnlyJoinableRoomsWithoutTheListLimit()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var client = host.Client();
+        var now = host.Clock.GetUtcNow();
+        var db = host.Schema;
+        LobbyRoom AddRoom(string game = Damas)
+        {
+            var id = Guid.NewGuid().ToString("N");
+            db.Users.Add(new AppUser { Id = id, DisplayName = id });
+            return db.Rooms.Add(new LobbyRoom
+            {
+                Game = game, Mode = game == Damas ? "5+0" : "casual", Capacity = game == Damas ? 2 : 4,
+                Code = id.PadLeft(48, '0'), HostId = id, CreatedAt = now, Public = true,
+                Members = [new RoomMember { UserId = id, JoinedAt = now, ExpiresAt = now.AddMinutes(1) }]
+            }).Entity;
+        }
+        for (var i = 0; i < 51; i++) AddRoom();
+        AddRoom("dixit");
+        AddRoom().Public = false;
+        AddRoom("dixit").CheckDeadline = now.AddMinutes(1);
+        AddRoom().Members.Single().ExpiresAt = now;
+        db.Users.Add(new AppUser { Id = "guest", DisplayName = "Guest" });
+        AddRoom().Members.Add(new RoomMember { UserId = "guest", JoinedAt = now, ExpiresAt = now.AddMinutes(1) });
+        await db.SaveChangesAsync();
+
+        var counts = (await Send(client, HttpMethod.Get, "/api/lobby/rooms/counts")).AsObject();
+        Assert.Equal(2, counts.Count);
+        Assert.Equal(51, counts[Damas]!.GetValue<int>());
+        Assert.Equal(1, counts["dixit"]!.GetValue<int>());
+        host.Clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Empty((await Send(client, HttpMethod.Get, "/api/lobby/rooms/counts")).AsObject());
+    }
+
+    [Fact]
+    public async Task FavoriteGamesFollowTheAccountAcrossSessions()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var first = host.Client();
+        using var second = host.Client();
+        using var other = host.Client();
+        const string path = "/api/games/dixit/favorite";
+        static async Task<string[]> Favorites(HttpClient client) =>
+            (await Send(client, HttpMethod.Get, "/api/games")).AsArray()
+                .Where(g => g!["favorite"]!.GetValue<bool>()).Select(g => g!["id"]!.GetValue<string>()).ToArray();
+
+        await Send(other, HttpMethod.Put, path, status: 401);
+        await SignUp(host, first, "Lia");
+        await Send(first, HttpMethod.Put, "/api/games/inexistente/favorite", status: 400);
+        await Task.WhenAll(Send(first, HttpMethod.Put, path, status: 204), Send(first, HttpMethod.Put, path, status: 204));
+        Assert.Empty(await Favorites(other));
+        await SignUp(host, other, "Rui");
+        Assert.Empty(await Favorites(other));
+        await Send(second, HttpMethod.Post, "/api/accounts/login", new { email = "Lia@example.test", password = Password });
+        Assert.Equal(["dixit"], await Favorites(second));
+        await Send(other, HttpMethod.Delete, path, status: 204);
+        Assert.Equal(["dixit"], await Favorites(first));
+        await Send(second, HttpMethod.Delete, path, status: 204);
+        Assert.Empty(await Favorites(first));
+    }
+
+    [Fact]
     public async Task AccountsPairingRoomsAndAuthoritativeMatch()
     {
         await using var host = await TestHost.StartAsync();
@@ -378,7 +441,9 @@ public sealed partial class OnlineGameTests
             {
                 await Send(anonymous, HttpMethod.Post, "/api/accounts/logout", status: 403);
                 // The catalog is public: it lists every registered game with its modes.
-                var damas = Assert.Single((await Send(anonymous, HttpMethod.Get, "/api/games")).AsArray())!;
+                var games = (await Send(anonymous, HttpMethod.Get, "/api/games")).AsArray();
+                Assert.Contains(games, game => game!["id"]!.GetValue<string>() == "dixit");
+                var damas = games.Single(game => game!["id"]!.GetValue<string>() == Damas)!;
                 Assert.Equal((Damas, "Damas", "Ritmo", true), (damas["id"]!.GetValue<string>(), damas["name"]!.GetValue<string>(),
                     damas["modeLabel"]!.GetValue<string>(), damas["agreedDraws"]!.GetValue<bool>()));
                 var modes = damas["modes"]!.AsArray();
