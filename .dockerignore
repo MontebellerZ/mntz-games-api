@@ -1,0 +1,36 @@
+.git
+.github
+.config
+.vs
+.vscode
+.idea
+docs
+tests
+**/bin
+**/obj
+**/TestResults
+**/App_Data
+publish
+*.http
+*.md
+*.code-workspace
+
+# Local configuration and credentials
+.env
+.env.*
+**/appsettings.*.json
+**/http-client.private.env.json
+**/*.user
+**/*.pubxml
+**/*.publishsettings
+**/*.pfx
+**/*.p12
+**/*.pem
+**/*.key
+
+# Logs, backups and database files
+**/*.log
+**/*.bak
+**/*.bacpac
+**/*.mdf
+**/*.ldf

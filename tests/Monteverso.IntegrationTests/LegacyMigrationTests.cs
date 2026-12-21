@@ -244,9 +244,14 @@ public sealed partial class OnlineGameTests
         ];
         Assert.Equal(RatingsOf("Damas"), await RatingKeys(db));
 
-        // Deployment path: the idempotent script, run twice.
+        // Deployment path: the idempotent script, run twice. It stops at MultiplayerGames, so every migration up to it is
+        // applied and any later one stays pending.
         await RunScript(db, migrator.GenerateScript(LegacySchema, MultiplayerGames, MigrationsSqlGenerationOptions.Idempotent), times: 2);
-        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        var migrations = db.Database.GetMigrations().ToList();
+        Assert.Single(migrations, id => id == MultiplayerGames);
+        var throughTarget = migrations.IndexOf(MultiplayerGames) + 1;
+        Assert.Equal(migrations.Take(throughTarget), await db.Database.GetAppliedMigrationsAsync());
+        Assert.Equal(migrations.Skip(throughTarget), await db.Database.GetPendingMigrationsAsync());
         var converted = await Converted(db);
         TableRow[] tables =
         [
