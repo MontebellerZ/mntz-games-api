@@ -3,6 +3,7 @@
     <Project Path="src/Monteverso.Api/Monteverso.Api.csproj" />
     <Project Path="src/Monteverso.Games.Abstractions/Monteverso.Games.Abstractions.csproj" />
     <Project Path="src/Monteverso.Games.Checkers/Monteverso.Games.Checkers.csproj" />
+    <Project Path="src/Monteverso.Games.Dixit/Monteverso.Games.Dixit.csproj" />
     <Project Path="src/Monteverso.Ratings/Monteverso.Ratings.csproj" />
   </Folder>
   <Folder Name="/tests/">

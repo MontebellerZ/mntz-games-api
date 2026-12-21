@@ -10,7 +10,13 @@ public sealed record TimeControl(TimeSpan Initial, TimeSpan Increment);
 /// rating. Seat limits bound private and public rooms; the automatic queue always forms tables of <see cref="QueueSeats"/>.
 /// </summary>
 public sealed record GameMode(string Id, string Name, string? RatingCategory, TimeControl? Clock,
-    int MinSeats, int MaxSeats, int QueueSeats);
+    int MinSeats, int MaxSeats, int QueueSeats)
+{
+    public int? TargetScore { get; init; }
+    /// <summary>For room-only variations, the corresponding queue mode.</summary>
+    public string? BaseModeId { get; init; }
+    public string? PhaseClock { get; init; }
+}
 
 /// <summary>Static description of a game. <see cref="Id"/> is persisted with matches and ratings, so it must never change.</summary>
 public sealed partial record GameInfo(string Id, string Name, string ModeLabel, IReadOnlyList<GameMode> Modes,
@@ -24,6 +30,9 @@ public sealed partial record GameInfo(string Id, string Name, string ModeLabel, 
 
     /// <summary>Whether players may end the match in a draw when every remaining seat agrees.</summary>
     public bool AgreedDraws { get; init; }
+
+    /// <summary>Late seats need a vote to be removed. Leaving alone is abandonment; unanimous cancellation is unrated.</summary>
+    public bool VoteOnAbandonment { get; init; }
 
     public GameMode? Mode(string id) => Modes.FirstOrDefault(m => m.Id == id);
 
@@ -56,6 +65,7 @@ public sealed partial record GameInfo(string Id, string Name, string ModeLabel, 
             Check(mode.MinSeats >= 2 && mode.MinSeats <= mode.MaxSeats && mode.MaxSeats <= 16,
                 $"{at}: seats must satisfy 2 <= MinSeats <= MaxSeats <= 16.");
             Check(mode.QueueSeats >= mode.MinSeats && mode.QueueSeats <= mode.MaxSeats, $"{at}: QueueSeats must be within the seat limits.");
+            Check(mode.BaseModeId is null || Mode(mode.BaseModeId) is { BaseModeId: null }, $"{at}: invalid base mode.");
             Check(mode.RatingCategory is null || RatingCategories.Contains(mode.RatingCategory),
                 $"{at}: rating category '{mode.RatingCategory}' is not declared by the game.");
             Check(mode.Clock is null || (mode.Clock.Initial > TimeSpan.Zero && mode.Clock.Increment >= TimeSpan.Zero),

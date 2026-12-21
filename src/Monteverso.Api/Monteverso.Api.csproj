@@ -22,5 +22,6 @@
     <ProjectReference Include="..\Monteverso.Games.Abstractions\Monteverso.Games.Abstractions.csproj" />
     <!-- Concrete games are referenced only by the composition root (Program.cs). -->
     <ProjectReference Include="..\Monteverso.Games.Checkers\Monteverso.Games.Checkers.csproj" />
+    <ProjectReference Include="..\Monteverso.Games.Dixit\Monteverso.Games.Dixit.csproj" />
   </ItemGroup>
 </Project>

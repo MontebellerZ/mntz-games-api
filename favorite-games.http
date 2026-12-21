@@ -1,0 +1,16 @@
+@baseUrl = http://localhost:5080/api/games
+
+### Listar jogos (favoritos da sessão atual)
+GET {{baseUrl}}
+
+### Favoritar com a sessão autenticada
+PUT {{baseUrl}}/damas/favorite
+X-Monteverso: 1
+
+### Remover dos favoritos
+DELETE {{baseUrl}}/damas/favorite
+X-Monteverso: 1
+
+### Jogo desconhecido (400 com sessão)
+PUT {{baseUrl}}/inexistente/favorite
+X-Monteverso: 1

@@ -25,7 +25,7 @@ public sealed record SeatView(int Seat, string Id, string Name, string? AvatarUr
 public sealed record MatchView(Guid Id, string Game, string GameName, string Mode, string ModeName, string? Category,
     int? Seat, IReadOnlyList<SeatView> Seats, object State, DateTimeOffset ServerNow, int Version,
     DateTimeOffset? FinishedAt, string? Reason, long GraceMs, bool AgreedDraws, Guid? RematchId, bool RematchDeclined,
-    bool CanRematch, RatingResultResponse? Rating);
+    bool CanRematch, RatingResultResponse? Rating, bool VoteOnAbandonment);
 
 public static class MatchQueries
 {
@@ -158,7 +158,8 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
             .ToDictionaryAsync(u => u.Id, u => new { u.DisplayName, u.AvatarId }, ct);
         var scores = table.Finished ? await Scores(m, ct) : null;
         var awaiting = table.Awaiting;
-        var state = table.Game.View(new GameSight<string>(m.StateJson, table.Mode, me?.Seat, table.Seats.Count, awaiting, table.Finished));
+        var state = table.Game.View(new GameSight<string>(m.StateJson, table.Mode, me?.LeftAt is null ? me?.Seat : null,
+            table.Seats.Count, awaiting, table.Finished));
         var seats = table.Seats.Select(s => new SeatView(s.Seat, s.UserId, players[s.UserId].DisplayName,
             AvatarUrls.For(s.UserId, players[s.UserId].AvatarId), table.Balance(s, now), awaiting.Contains(s.Seat),
             participant && presence.OfflineSince(s.UserId) is null, table.AbandonMs(s, now), s.LeftAt is not null, s.Abandoned,
@@ -169,7 +170,7 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
             m.FinishedAt, m.Reason, table.Finished ? 0 : Milliseconds(m.TurnStartedAt - now), info.AgreedDraws,
             participant ? m.RematchId : null, participant && m.RematchDeclined,
             participant && table.Finished && m.RematchId is null && !m.RematchDeclined && now - m.FinishedAt <= MatchRules.RematchWindow,
-            participant ? MatchRatings.For(me) : null);
+            participant ? MatchRatings.For(me) : null, info.VoteOnAbandonment);
     }
 
     // First places split one point per finished match among the same players.
