@@ -7,6 +7,7 @@ publish/
 *.user
 *.log
 logs/
+deploy/sql
 
 # Configuração local, credenciais e dados do servidor
 .env
