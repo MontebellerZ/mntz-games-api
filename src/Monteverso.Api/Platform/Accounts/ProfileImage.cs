@@ -10,6 +10,7 @@ internal static class ProfileImage
     public const int MiB = 1024 * 1024;
     public const int AvatarMaxBytes = 10 * MiB;
     public const int BannerMaxBytes = 15 * MiB;
+    public const int BackgroundMaxBytes = 15 * MiB;
 
     public static byte[]? Optimize(Stream stream, bool banner, ImageCrop? crop, CancellationToken ct)
     {

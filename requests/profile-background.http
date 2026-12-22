@@ -1,0 +1,48 @@
+@baseUrl = http://localhost:5080
+@session = COLE_O_COOKIE_DA_SESSAO_LOCAL
+@backgroundUrl = /api/backgrounds/ID_DO_JOGADOR/ID_DA_IMAGEM
+
+### Escolher uma cor de fundo RGB
+PUT {{baseUrl}}/api/accounts/background/color
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+Content-Type: application/json
+
+{
+  "color": "#DCE8D7"
+}
+
+### Enviar uma imagem (JPEG ou PNG). Coloque um background.jpg local na raiz.
+POST {{baseUrl}}/api/accounts/background
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+Content-Type: multipart/form-data; boundary=MonteversoBackground
+
+--MonteversoBackground
+Content-Disposition: form-data; name="image"; filename="background.jpg"
+Content-Type: image/jpeg
+
+< ../background.jpg
+--MonteversoBackground
+Content-Disposition: form-data; name="opacity"
+
+60
+--MonteversoBackground--
+
+### Ajustar a intensidade de uma imagem existente
+PUT {{baseUrl}}/api/accounts/background/opacity
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1
+Content-Type: application/json
+
+{
+  "opacity": 60
+}
+
+### Exibir a imagem de fundo salva
+GET {{baseUrl}}{{backgroundUrl}}
+
+### Restaurar o fundo padrão
+DELETE {{baseUrl}}/api/accounts/background
+Cookie: monteverso.session={{session}}
+X-Monteverso: 1

@@ -173,7 +173,7 @@ public sealed partial class OnlineGameTests
         var t0 = new DateTimeOffset(2026, 12, 18, 20, 0, 0, TimeSpan.FromHours(-3));
         db.Seasons.Add(new Season { Id = 1, StartsAt = t0.AddDays(-10) });
         foreach (var id in "abcdefghi")
-            db.Users.Add(new AppUser { Id = id.ToString(), DisplayName = "Player " + id });
+            await InsertLegacyUser(db, id.ToString(), "Player " + id);
         await db.SaveChangesAsync();
 
         var initial = CheckersEngine.Initial();

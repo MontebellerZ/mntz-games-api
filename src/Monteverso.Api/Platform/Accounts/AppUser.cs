@@ -14,4 +14,11 @@ public sealed class AppUser : IdentityUser
     public string? AvatarContentType { get; set; }
 
     public Guid? BannerId { get; set; }
+
+    [MaxLength(7)]
+    public string? ProfileBackgroundColor { get; set; }
+
+    public Guid? ProfileBackgroundId { get; set; }
+
+    public int? ProfileBackgroundOpacity { get; set; }
 }
