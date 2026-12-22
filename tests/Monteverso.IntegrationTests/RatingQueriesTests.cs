@@ -32,7 +32,8 @@ public sealed partial class OnlineGameTests
         await migrator.MigrateAsync(baseline);
         var start = DateTimeOffset.UtcNow.AddDays(-2);
         db.Seasons.Add(new Season { Id = 1, StartsAt = start });
-        db.Users.AddRange(new AppUser { Id = "a", DisplayName = "Alice" }, new AppUser { Id = "b", DisplayName = "Beto" });
+        await InsertLegacyUser(db, "a", "Alice");
+        await InsertLegacyUser(db, "b", "Beto");
         await db.SaveChangesAsync();
         for (var games = 5; games <= 9; games++)
         {

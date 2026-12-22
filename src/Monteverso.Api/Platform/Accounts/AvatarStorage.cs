@@ -66,13 +66,19 @@ public static class AvatarUrls
 
     public static string? BannerFor(string userId, Guid? bannerId) =>
         bannerId is { } id ? $"/api/banners/{Uri.EscapeDataString(userId)}/{id:D}" : null;
+
+    public static string? BackgroundFor(string userId, Guid? backgroundId) =>
+        backgroundId is { } id ? $"/api/backgrounds/{Uri.EscapeDataString(userId)}/{id:D}" : null;
+
 }
 
 /// <summary>Account profile and current URLs for its optional images.</summary>
-public sealed record AccountProfileResponse(string Id, string? Email, string Name, string? AvatarUrl, string? BannerUrl, bool IsAdmin);
+public sealed record AccountProfileResponse(string Id, string? Email, string Name, string? AvatarUrl, string? BannerUrl,
+    string? ProfileBackgroundColor, string? ProfileBackgroundUrl, int? ProfileBackgroundOpacity, bool IsAdmin);
 
 public static class AccountProfile
 {
     public static AccountProfileResponse From(AppUser user, bool isAdmin) => new(user.Id, user.Email, user.DisplayName,
-        AvatarUrls.For(user.Id, user.AvatarId), AvatarUrls.BannerFor(user.Id, user.BannerId), isAdmin);
+        AvatarUrls.For(user.Id, user.AvatarId), AvatarUrls.BannerFor(user.Id, user.BannerId),
+        user.ProfileBackgroundColor, AvatarUrls.BackgroundFor(user.Id, user.ProfileBackgroundId), user.ProfileBackgroundOpacity, isAdmin);
 }

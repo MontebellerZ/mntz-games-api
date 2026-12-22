@@ -261,6 +261,16 @@ namespace Monteverso.Infrastructure.Persistence.Migrations
                     b.Property<bool>("PhoneNumberConfirmed")
                         .HasColumnType("bit");
 
+                    b.Property<string>("ProfileBackgroundColor")
+                        .HasMaxLength(7)
+                        .HasColumnType("nvarchar(7)");
+
+                    b.Property<Guid?>("ProfileBackgroundId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int?>("ProfileBackgroundOpacity")
+                        .HasColumnType("int");
+
                     b.Property<string>("SecurityStamp")
                         .HasColumnType("nvarchar(max)");
 
