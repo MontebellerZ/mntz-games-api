@@ -10,6 +10,7 @@ internal static class ProfileImage
     public const int MiB = 1024 * 1024;
     public const int AvatarMaxBytes = 10 * MiB;
     public const int BannerMaxBytes = 15 * MiB;
+    public const int BackgroundMaxBytes = 15 * MiB;
 
     public static byte[]? Optimize(Stream stream, bool banner, ImageCrop? crop, CancellationToken ct)
     {
@@ -31,7 +32,7 @@ internal static class ProfileImage
         var transpose = origin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
         var orientedWidth = transpose ? height : width;
         var orientedHeight = transpose ? width : height;
-        var ratio = banner ? 3f : 1f;
+        var ratio = banner ? 4f : 1f;
         var cropWidth = crop is null && !banner ? orientedWidth : Math.Min(orientedWidth, orientedHeight * ratio);
         var cropHeight = crop is null && !banner ? orientedHeight : cropWidth / ratio;
         if (crop is not null)
@@ -72,7 +73,7 @@ internal static class ProfileImage
             if (targetWidth == 1 && targetHeight == 1)
                 throw new InvalidOperationException("Não foi possível comprimir a imagem do perfil.");
             targetWidth = Math.Max(1, targetWidth * 3 / 4);
-            targetHeight = Math.Max(1, banner ? targetWidth / 3 : targetHeight * 3 / 4);
+            targetHeight = Math.Max(1, banner ? targetWidth / 4 : targetHeight * 3 / 4);
         }
     }
 

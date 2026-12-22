@@ -165,6 +165,14 @@ public sealed partial class OnlineGameTests
         return text.Length == 0 ? new JsonObject() : JsonNode.Parse(text)!;
     }
 
+    static async Task InsertLegacyUser(AppDbContext db, string id, string displayName)
+    {
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO AspNetUsers (Id, DisplayName, EmailConfirmed, PhoneNumberConfirmed, TwoFactorEnabled, LockoutEnabled, AccessFailedCount)
+            VALUES ({id}, {displayName}, 0, 0, 0, 0, 0)
+            """);
+    }
+
     /// <summary>Registers, confirms and signs in; returns the session cookie for the realtime hub.</summary>
     static async Task<string> SignUp(TestHost host, HttpClient http, string name)
     {
@@ -1158,7 +1166,7 @@ public sealed partial class OnlineGameTests
         var largeImage = NoisyPng(2600, 1500);
         Assert.InRange(largeImage.Length, 10 * 1024 * 1024 + 1, 15 * 1024 * 1024);
         var first = (await UploadAvatar(player, largeImage, 201, endpoint))["bannerUrl"]!.GetValue<string>();
-        await AssertOptimizedImage(guest, first, new SKSizeI(1536, 512), 1536 * 1024);
+        await AssertOptimizedImage(guest, first, new SKSizeI(1536, 384), 1536 * 1024);
         var second = (await UploadAvatar(player, image, 201, endpoint))["bannerUrl"]!.GetValue<string>();
         Assert.NotEqual(first, second);
         Assert.Equal(second, (await Send(player, HttpMethod.Get, "/api/accounts/me"))["bannerUrl"]!.GetValue<string>());
@@ -1169,6 +1177,62 @@ public sealed partial class OnlineGameTests
         Assert.Null((await Send(player, HttpMethod.Get, "/api/accounts/me"))["bannerUrl"]);
         await Send(guest, HttpMethod.Get, second, status: 404);
         Assert.Empty(Directory.GetFiles(host.AvatarDirectory));
+    }
+
+    [Fact]
+    public async Task PlayerCanChooseColorOrImageForProfileBackgroundAndRestoreDefault()
+    {
+        await using var host = await TestHost.StartAsync();
+        using var player = host.Client("203.0.113.77");
+        using var guest = host.Client("203.0.113.78");
+        await SignUp(host, player, "Lia");
+        var account = await Send(player, HttpMethod.Get, "/api/accounts/me");
+        var playerId = account["id"]!.GetValue<string>();
+
+        var colored = await Send(player, HttpMethod.Put, "/api/accounts/background/color", new { color = "#1a2b3c" });
+        Assert.Equal("#1A2B3C", colored["profileBackgroundColor"]!.GetValue<string>());
+        Assert.Null(colored["profileBackgroundUrl"]);
+        await Send(player, HttpMethod.Put, "/api/accounts/background/color", new { color = "#GGGGGG" }, 400);
+        var publicProfile = await Send(player, HttpMethod.Get, $"/api/players/{playerId}");
+        Assert.Equal("#1A2B3C", publicProfile["profileBackgroundColor"]!.GetValue<string>());
+
+        using var bitmap = new SKBitmap(300, 200);
+        bitmap.Erase(SKColors.Coral);
+        using var png = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        var imageProfile = await UploadAvatar(player, png.ToArray(), 200, "/api/accounts/background");
+        var imageUrl = imageProfile["profileBackgroundUrl"]!.GetValue<string>();
+        Assert.Null(imageProfile["profileBackgroundColor"]);
+        Assert.Equal(20, imageProfile["profileBackgroundOpacity"]!.GetValue<int>());
+        await AssertOptimizedImage(guest, imageUrl, new SKSizeI(300, 200), 2 * 1024 * 1024);
+        await Send(guest, HttpMethod.Put, "/api/accounts/background/opacity", new { opacity = 50 }, 401);
+        await Send(player, HttpMethod.Put, "/api/accounts/background/opacity", new { opacity = 101 }, 400);
+        await Send(player, HttpMethod.Put, "/api/accounts/background/opacity", new { opacity = -1 }, 400);
+        var maximum = await Send(player, HttpMethod.Put, "/api/accounts/background/opacity", new { opacity = 100 });
+        Assert.Equal(100, maximum["profileBackgroundOpacity"]!.GetValue<int>());
+        var changed = await Send(player, HttpMethod.Put, "/api/accounts/background/opacity", new { opacity = 75 });
+        Assert.Equal(imageUrl, changed["profileBackgroundUrl"]!.GetValue<string>());
+        Assert.Equal(75, (await Send(player, HttpMethod.Get, "/api/accounts/me"))["profileBackgroundOpacity"]!.GetValue<int>());
+        publicProfile = await Send(player, HttpMethod.Get, $"/api/players/{playerId}");
+        Assert.Equal(imageUrl, publicProfile["profileBackgroundUrl"]!.GetValue<string>());
+        Assert.Equal(75, publicProfile["profileBackgroundOpacity"]!.GetValue<int>());
+
+        var switchedBack = await Send(player, HttpMethod.Put, "/api/accounts/background/color", new { color = "#405060" });
+        Assert.Equal("#405060", switchedBack["profileBackgroundColor"]!.GetValue<string>());
+        Assert.Null(switchedBack["profileBackgroundUrl"]);
+        await Send(player, HttpMethod.Put, "/api/accounts/background/opacity", new { opacity = 50 }, 409);
+        await Send(guest, HttpMethod.Get, imageUrl, status: 404);
+        using var form = AvatarForm(png.ToArray(), "image/png");
+        form.Add(new StringContent("0"), "opacity");
+        using var response = await player.PostAsync("/api/accounts/background", form);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var finalImage = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        Assert.Equal(0, finalImage["profileBackgroundOpacity"]!.GetValue<int>());
+        var finalImageUrl = finalImage["profileBackgroundUrl"]!.GetValue<string>();
+
+        var restored = await Send(player, HttpMethod.Delete, "/api/accounts/background");
+        Assert.Null(restored["profileBackgroundColor"]);
+        Assert.Null(restored["profileBackgroundUrl"]);
+        await Send(guest, HttpMethod.Get, finalImageUrl, status: 404);
     }
 
     [Fact]
@@ -1197,7 +1261,7 @@ public sealed partial class OnlineGameTests
         await AssertCropColor(player, center["avatarUrl"]!.GetValue<string>(), SKColors.Green, new SKSizeI(200, 200));
 
         var banner = await UploadAvatar(player, image, 201, "/api/accounts/banner", (0, 500, 3000));
-        await AssertCropColor(player, banner["bannerUrl"]!.GetValue<string>(), SKColors.Red, new SKSizeI(200, 67));
+        await AssertCropColor(player, banner["bannerUrl"]!.GetValue<string>(), SKColors.Red, new SKSizeI(200, 50));
         using var jpeg = bitmap.Encode(SKEncodedImageFormat.Jpeg, 95);
         var jpg = jpeg.ToArray();
         byte[] orientation = [

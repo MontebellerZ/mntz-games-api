@@ -10,7 +10,8 @@ using Monteverso.Platform.Matches.Application;
 namespace Monteverso.Platform.Players;
 
 /// <summary>Public identity of a player: never includes the email or other account data.</summary>
-public sealed record PlayerProfile(string Id, string Name, string? AvatarUrl, string? BannerUrl);
+public sealed record PlayerProfile(string Id, string Name, string? AvatarUrl, string? BannerUrl,
+    string? ProfileBackgroundColor, string? ProfileBackgroundUrl, int? ProfileBackgroundOpacity);
 
 [ApiController, Authorize, Route("api/players/{id}")]
 public sealed class PlayersController(AppDbContext db, GameCatalog catalog) : ControllerBase
@@ -20,10 +21,12 @@ public sealed class PlayersController(AppDbContext db, GameCatalog catalog) : Co
     public async Task<ActionResult<PlayerProfile>> Get(string id, CancellationToken ct)
     {
         var player = await db.Users.AsNoTracking().Where(user => user.Id == id)
-            .Select(user => new { user.Id, user.DisplayName, user.AvatarId, user.BannerId }).SingleOrDefaultAsync(ct);
+            .Select(user => new { user.Id, user.DisplayName, user.AvatarId, user.BannerId,
+                user.ProfileBackgroundColor, user.ProfileBackgroundId, user.ProfileBackgroundOpacity }).SingleOrDefaultAsync(ct);
         if (player is null) return NotFound();
         return new PlayerProfile(player.Id, player.DisplayName,
-            AvatarUrls.For(player.Id, player.AvatarId), AvatarUrls.BannerFor(player.Id, player.BannerId));
+            AvatarUrls.For(player.Id, player.AvatarId), AvatarUrls.BannerFor(player.Id, player.BannerId),
+            player.ProfileBackgroundColor, AvatarUrls.BackgroundFor(player.Id, player.ProfileBackgroundId), player.ProfileBackgroundOpacity);
     }
 
     [HttpGet("history")]

@@ -36,6 +36,7 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : Ident
         var player = builder.Entity<AppUser>();
         // Case-insensitive, so "Ana" and "ana" can never coexist.
         player.Property(u => u.DisplayName).UseCollation("Latin1_General_100_CI_AS_SC");
+        player.Property(u => u.ProfileBackgroundColor).HasMaxLength(7);
         player.HasIndex(u => u.DisplayName).IsUnique();
 
         var favorite = builder.Entity<FavoriteGame>();
