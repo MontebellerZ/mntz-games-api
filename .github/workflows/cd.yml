@@ -2,7 +2,7 @@ name: CD
 
 on:
   push:
-    branches: [PRD]
+    branches: [PRD, prd]
 
 permissions:
   contents: read

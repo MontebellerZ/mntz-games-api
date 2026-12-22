@@ -158,7 +158,7 @@ O container **não** aplica migrações. Aplique-as uma vez por versão, com bac
 
 ## CI (`.github/workflows/ci.yml`)
 
-Executa em Pull Requests para `DEV` ou `PRD`, com permissão `contents: read`, e nunca publica imagens:
+Executa em Pull Requests para `dev` ou `prd`, com permissão `contents: read`, e nunca publica imagens. Durante a renomeação, também aceita os nomes antigos `DEV` e `PRD`:
 
 1. `dotnet build Monteverso.slnx -c Release`;
 2. `dotnet test tests/Monteverso.GameRules.Tests` (regras de Damas e Dixit, sem banco);
@@ -169,7 +169,7 @@ O SQL Server de teste (`mcr.microsoft.com/mssql/server:2025-latest`, edição De
 
 ## CD (`.github/workflows/cd.yml`)
 
-Executa somente em `push` na `PRD` (merge de PR aprovado) e publica `ghcr.io/montebellerz/mntz-games-api` usando o `GITHUB_TOKEN` com `packages: write`. Não há deploy, SSH nem secrets de produção.
+Executa em `push` na `prd` (ou na antiga `PRD`, durante a renomeação) e publica `ghcr.io/montebellerz/mntz-games-api` usando o `GITHUB_TOKEN` com `packages: write`. Não há deploy, SSH nem secrets de produção.
 
 Tags:
 
@@ -178,4 +178,4 @@ Tags:
 
 Labels OCI: `org.opencontainers.image.source` (repositório) e `org.opencontainers.image.revision` (commit).
 
-Para que só código validado seja publicado, o Ruleset da `PRD` deve exigir o check de CI. Essa configuração é feita no GitHub, fora deste repositório.
+Para que só código validado seja publicado, o Ruleset da `prd` deve exigir o check de CI. Essa configuração é feita no GitHub, fora deste repositório. Após a renomeação e a validação dos workflows, remova os nomes antigos dos filtros de ambos os projetos.
