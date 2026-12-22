@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Identity;
@@ -33,6 +35,21 @@ if (!sql.IntegratedSecurity && string.IsNullOrEmpty(sql.Password))
 if (!Uri.TryCreate(config["Site:PublicUrl"], UriKind.Absolute, out var site) ||
     (site.Scheme != "https" && !(builder.Environment.IsDevelopment() && site.Scheme == "http" && site.IsLoopback)))
     throw new InvalidOperationException("Configure Site:PublicUrl com HTTPS (HTTP somente em desenvolvimento local).");
+// Rate limits partition by the resolved client address, so only the reverse proxy may set it.
+// Outside production the framework defaults apply: only loopback is trusted.
+var forwarded = new ForwardedHeadersOptions {
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+    ForwardLimit = 1
+};
+if (builder.Environment.IsProduction())
+{
+    var proxy = ParseProxyAddress(config["ReverseProxy:TrustedProxyIp"])
+        ?? throw new InvalidOperationException("Configure ReverseProxy:TrustedProxyIp (variável ReverseProxy__TrustedProxyIp) com um único endereço IPv4 válido, o do container do proxy reverso. Em produção a API só aceita X-Forwarded-For e X-Forwarded-Proto desse endereço.");
+    // Replace the loopback defaults; both lists empty would trust every sender.
+    forwarded.KnownProxies.Clear();
+    forwarded.KnownIPNetworks.Clear();
+    forwarded.KnownProxies.Add(proxy);
+}
 
 builder.Services.AddDbContext<AppDbContext>(o => o.UseSqlServer(sql.ConnectionString));
 var avatarDirectory = config["Storage:AvatarDirectory"] ?? Path.Combine(builder.Environment.ContentRootPath, "App_Data", "avatars");
@@ -87,11 +104,7 @@ builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 64 * 1024);
 var app = builder.Build();
 // Fail at startup, not on the first request, when a registered game is inconsistent.
 app.Services.GetRequiredService<GameCatalog>();
-// The documented reverse proxy connects over loopback. Do not trust forwarding
-// headers from arbitrary networks (rate limits use the resolved client address).
-app.UseForwardedHeaders(new ForwardedHeadersOptions {
-    ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-});
+app.UseForwardedHeaders(forwarded);
 app.UseExceptionHandler();
 app.Use(async (ctx, next) => {
     if (ctx.Request.Path.StartsWithSegments("/api"))
@@ -120,3 +133,9 @@ app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
 app.MapControllers();
 app.MapHub<GameHub>("/hub/game");
 app.Run();
+
+// Exactly one IPv4 address in dotted-decimal form; networks, lists, IPv6 and wildcard addresses are refused.
+static IPAddress? ParseProxyAddress(string? text) =>
+    IPAddress.TryParse(text, out var address) && address.AddressFamily == AddressFamily.InterNetwork
+    && address.ToString() == text && !address.Equals(IPAddress.Any) && !address.Equals(IPAddress.Broadcast)
+        ? address : null;
