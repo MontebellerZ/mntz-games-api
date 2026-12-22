@@ -1158,7 +1158,7 @@ public sealed partial class OnlineGameTests
         var largeImage = NoisyPng(2600, 1500);
         Assert.InRange(largeImage.Length, 10 * 1024 * 1024 + 1, 15 * 1024 * 1024);
         var first = (await UploadAvatar(player, largeImage, 201, endpoint))["bannerUrl"]!.GetValue<string>();
-        await AssertOptimizedImage(guest, first, new SKSizeI(1536, 512), 1536 * 1024);
+        await AssertOptimizedImage(guest, first, new SKSizeI(1536, 384), 1536 * 1024);
         var second = (await UploadAvatar(player, image, 201, endpoint))["bannerUrl"]!.GetValue<string>();
         Assert.NotEqual(first, second);
         Assert.Equal(second, (await Send(player, HttpMethod.Get, "/api/accounts/me"))["bannerUrl"]!.GetValue<string>());
@@ -1197,7 +1197,7 @@ public sealed partial class OnlineGameTests
         await AssertCropColor(player, center["avatarUrl"]!.GetValue<string>(), SKColors.Green, new SKSizeI(200, 200));
 
         var banner = await UploadAvatar(player, image, 201, "/api/accounts/banner", (0, 500, 3000));
-        await AssertCropColor(player, banner["bannerUrl"]!.GetValue<string>(), SKColors.Red, new SKSizeI(200, 67));
+        await AssertCropColor(player, banner["bannerUrl"]!.GetValue<string>(), SKColors.Red, new SKSizeI(200, 50));
         using var jpeg = bitmap.Encode(SKEncodedImageFormat.Jpeg, 95);
         var jpg = jpeg.ToArray();
         byte[] orientation = [
