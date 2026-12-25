@@ -1,0 +1,7 @@
+@baseUrl = http://localhost:5080
+
+### API liveness
+GET {{baseUrl}}/api/health
+
+### Database connectivity
+GET {{baseUrl}}/api/health/db

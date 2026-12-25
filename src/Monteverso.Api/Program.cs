@@ -129,7 +129,22 @@ app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }))
+    .AllowAnonymous().DisableRateLimiting();
+app.MapGet("/api/health/db", async (AppDbContext db, HttpContext ctx, ILogger<AppDbContext> logger) => {
+    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+    timeout.CancelAfter(TimeSpan.FromSeconds(3));
+    try
+    {
+        await db.Database.ExecuteSqlRawAsync("SELECT 1", timeout.Token);
+        return Results.Ok(new { status = "ok" });
+    }
+    catch (Exception ex)
+    {
+        logger.LogWarning("Database health check failed ({ExceptionType}).", ex.GetType().Name);
+        return Results.Json(new { status = "fail" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}).AllowAnonymous().DisableRateLimiting();
 app.MapControllers();
 app.MapHub<GameHub>("/hub/game");
 app.Run();
