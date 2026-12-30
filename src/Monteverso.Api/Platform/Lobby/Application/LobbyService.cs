@@ -32,7 +32,9 @@ public sealed record RoomDetails(string Code, string Game, string Mode, int Capa
 
 /// <summary>
 /// Automatic queue, rooms and ready checks. Every change runs under the global "lobby" lock and ends with a sweep:
-/// expired checks, tickets and memberships are resolved first and the matchmaker runs last.
+/// expired checks, tickets and memberships are resolved first and the matchmaker runs last. Reads and presence never
+/// take that lock: the <see cref="DeadlineWorker"/> sweeps every second while anything is waiting, and reads hide what
+/// already expired but was not swept yet.
 /// </summary>
 public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotifier notifier, ISeasons seasons,
     GameCatalog catalog, MatchService matches, MatchRatings ratings, ILogger<LobbyService> log)
@@ -62,7 +64,7 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
         await db.SaveChangesAsync(ct);
         await Matchmake(now, notify, ct);
         await db.SaveChangesAsync(ct);
-        var view = user is null ? null : await View(user, ct);
+        var view = user is null ? null : await View(user, now, ct);
         await tx.CommitAsync(ct);
         return (view, notify);
     }
@@ -160,28 +162,47 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
     Task<LobbyRoom?> RoomOf(string user, CancellationToken ct) =>
         db.Rooms.Include(r => r.Members).SingleOrDefaultAsync(r => r.Members.Any(m => m.UserId == user), ct);
 
-    async Task<IReadOnlyList<RoomMemberView>> Members(LobbyRoom room, CancellationToken ct)
+    async Task<IReadOnlyList<RoomMemberView>> Members(LobbyRoom room, IReadOnlyCollection<RoomMember> members, CancellationToken ct)
     {
-        var ids = room.Members.Select(m => m.UserId).ToArray();
+        var ids = members.Select(m => m.UserId).ToArray();
         var users = await db.Users.AsNoTracking().Where(u => ids.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => new { u.DisplayName, u.AvatarId }, ct);
-        return room.Members.OrderBy(m => m.UserId != room.HostId).ThenBy(m => m.JoinedAt).ThenBy(m => m.UserId)
+        return members.OrderBy(m => m.UserId != room.HostId).ThenBy(m => m.JoinedAt).ThenBy(m => m.UserId)
             .Select(m => new RoomMemberView(m.UserId, users[m.UserId].DisplayName, AvatarUrls.For(m.UserId, users[m.UserId].AvatarId),
                 m.UserId == room.HostId, m.Ready)).ToArray();
     }
 
-    async Task<LobbyView> View(string user, CancellationToken ct)
+    /// <summary>
+    /// Members that <see cref="Expire"/> would keep at <paramref name="now"/>; null when it would close the room. Only rooms
+    /// gathering players lose memberships by time; ready checks are resolved by their deadline instead.
+    /// </summary>
+    static List<RoomMember>? Live(LobbyRoom room, DateTimeOffset now)
     {
-        var queue = await db.Tickets.AsNoTracking().Where(t => t.UserId == user)
+        if (room.HostId is null || room.CheckDeadline is not null) return room.Members;
+        if (room.Members.Any(m => m.UserId == room.HostId && m.ExpiresAt <= now)) return null;
+        return room.Members.Where(m => m.ExpiresAt > now).ToList();
+    }
+
+    /// <summary>
+    /// The viewer's lobby from plain reads, without writes. Queries follow the lifecycle (queue, room, match): a change
+    /// committed between them only moves the player forward, so an unlocked read never misses every stage at once.
+    /// </summary>
+    async Task<LobbyView> View(string user, DateTimeOffset now, CancellationToken ct)
+    {
+        // Tickets of proposal members wait for the ready check, as in Expire.
+        var queue = await db.Tickets.AsNoTracking()
+            .Where(t => t.UserId == user && (t.ExpiresAt > now || db.RoomMembers.Any(m => m.UserId == user)))
             .Select(t => new QueueView(t.Game, t.Mode, t.QueuedAt)).SingleOrDefaultAsync(ct);
         RoomView? roomView = null;
-        if (await RoomOf(user, ct) is { } room)
+        var room = await db.Rooms.AsNoTracking().Include(r => r.Members)
+            .SingleOrDefaultAsync(r => r.Members.Any(m => m.UserId == user), ct);
+        if (room is not null && Live(room, now) is { } members && members.SingleOrDefault(m => m.UserId == user) is { } me)
         {
             var proposal = room.HostId is null;
             roomView = new(proposal ? null : room.Code, room.Game, room.Mode, room.Capacity, room.Public, room.HostId == user,
-                proposal, proposal ? [] : await Members(room, ct), room.Members.Count,
+                proposal, proposal ? [] : await Members(room, members, ct), members.Count,
                 catalog.Registered(room.Game, room.Mode)?.Mode.MinSeats ?? room.Capacity, room.CheckDeadline,
-                room.Members.Single(m => m.UserId == user).Ready, room.Members.Count(m => m.Ready));
+                me.Ready, members.Count(m => m.Ready));
         }
         var matchId = await db.Matches.PlayedBy(user).OrderByDescending(m => m.CreatedAt).Select(m => (Guid?)m.Id).FirstOrDefaultAsync(ct);
         var last = await db.Matches.Where(m => m.Seats.Any(s => s.UserId == user)).OrderByDescending(m => m.CreatedAt)
@@ -189,7 +210,8 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
         return new(queue, roomView, matchId, last);
     }
 
-    public Task<LobbyView> Read(string user, CancellationToken ct) => RunFor(user, null, ct);
+    /// <summary>Plain reads: polling never waits for the lobby lock nor runs the sweep.</summary>
+    public Task<LobbyView> Read(string user, CancellationToken ct) => View(user, clock.GetUtcNow(), ct);
 
     /// <summary>Background resolution of ready checks and of the widening matchmaking window.</summary>
     public Task Sweep(CancellationToken ct) => Run(null, null, ct);
@@ -287,7 +309,7 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
     public async Task<RoomDetails> Details(string user, string code, CancellationToken ct)
     {
         var room = await Find(code, clock.GetUtcNow(), ct) ?? throw new PlayException(410, InvalidRoom);
-        var members = await Members(room, ct);
+        var members = await Members(room, room.Members, ct);
         var host = members.Single(m => m.Host);
         return new(room.Code, room.Game, room.Mode, room.Capacity, room.Public, host.Name, host.AvatarUrl, members,
             room.Members.Single(m => m.UserId == room.HostId).ExpiresAt, room.HostId == user,
@@ -354,11 +376,22 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
 
     static DateTimeOffset Later(DateTimeOffset a, DateTimeOffset b) => a > b ? a : b;
 
-    /// <summary>Lobby heartbeat: renews the ticket and the room membership, and lets the matchmaker widen its window.</summary>
-    public Task Presence(string user, CancellationToken ct) => Run(null, async (now, _) =>
+    /// <summary>
+    /// Lobby heartbeat: extends the viewer's ticket and room membership, never shortening them. Two single-row updates
+    /// without the lobby lock; what already expired stays expired for the sweep, exactly as when the sweep ran first.
+    /// </summary>
+    public Task Presence(string user, CancellationToken ct) => DbRetry.OnDeadlock(db, async () =>
     {
+        var now = clock.GetUtcNow();
         var lease = now + LobbyMembership.Lease;
-        if (await db.Tickets.FindAsync([user], ct) is { } ticket) ticket.ExpiresAt = Later(ticket.ExpiresAt, lease);
-        if (await db.RoomMembers.FindAsync([user], ct) is { } member) member.ExpiresAt = Later(member.ExpiresAt, lease);
+        // Tickets of proposal members are kept past their lease until the ready check ends (see Expire).
+        await db.Tickets.Where(t => t.UserId == user && t.ExpiresAt < lease
+                && (t.ExpiresAt > now || db.RoomMembers.Any(m => m.UserId == user)))
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.ExpiresAt, lease), ct);
+        // Only rooms gathering players drop memberships by time; ready checks and proposals keep them (see Expire).
+        await db.RoomMembers.Where(m => m.UserId == user && m.ExpiresAt < lease
+                && (m.ExpiresAt > now || db.Rooms.Any(r => r.Id == m.RoomId && (r.HostId == null || r.CheckDeadline != null))))
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.ExpiresAt, lease), ct);
+        return true;
     }, ct);
 }

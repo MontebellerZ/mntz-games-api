@@ -358,7 +358,8 @@ public sealed partial class OnlineGameTests
         Assert.Null((await Send(a, HttpMethod.Get, "/api/lobby"))["room"]);
         host.Clock.Advance(TimeSpan.FromSeconds(31));
         await Send(b, HttpMethod.Post, "/api/lobby/presence", status: 204);
-        Assert.True((await Send(a, HttpMethod.Get, "/api/lobby"))["room"]!["proposal"]!.GetValue<bool>());
+        // The worker's sweep widens the window; reads only show the result.
+        Assert.True((await Until(a, "/api/lobby", v => v["room"] is not null))["room"]!["proposal"]!.GetValue<bool>());
     }
 
     static bool AllOnline(JsonNode view) => view["seats"]!.AsArray().All(s => s!["online"]!.GetValue<bool>());

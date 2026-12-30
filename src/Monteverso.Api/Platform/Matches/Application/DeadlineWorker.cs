@@ -7,24 +7,22 @@ namespace Monteverso.Platform.Matches.Application;
 /// <summary>
 /// Settles due deadlines and sweeps the lobby once per second. A failing cycle or match is logged and retried on a later
 /// tick: an exception escaping <see cref="ExecuteAsync"/> would stop the whole host (BackgroundServiceExceptionBehavior).
+/// Lobby reads never sweep, so this is what resolves ready checks, expires leases and widens the matchmaking window.
 /// </summary>
 public sealed class DeadlineWorker(IServiceScopeFactory scopes, TimeProvider clock, ILogger<DeadlineWorker> log)
     : BackgroundService
 {
-    // Ready checks are resolved on time; the queue only needs an occasional pass so the matchmaking window can widen.
-    const int QueueSweepTicks = 5;
+    public static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
     public static readonly TimeSpan FailureBackoff = TimeSpan.FromSeconds(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
-        var tick = 0;
+        using var timer = new PeriodicTimer(Tick, clock);
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            tick = (tick + 1) % QueueSweepTicks;
             try
             {
-                await Cycle(tick == 0, stoppingToken);
+                await Cycle(stoppingToken);
             }
             catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
@@ -40,7 +38,7 @@ public sealed class DeadlineWorker(IServiceScopeFactory scopes, TimeProvider clo
         }
     }
 
-    async Task Cycle(bool sweepQueue, CancellationToken ct)
+    async Task Cycle(CancellationToken ct)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
@@ -63,9 +61,9 @@ public sealed class DeadlineWorker(IServiceScopeFactory scopes, TimeProvider clo
                     log.LogError(ex, "Falha ao aplicar o prazo da partida {MatchId}. Nova tentativa no próximo ciclo.", id);
             }
 
-        if (await db.Rooms.AnyAsync(r => r.CheckDeadline <= now, ct)
-            || (sweepQueue && (await db.Tickets.AnyAsync(ct)
-                || await db.RoomMembers.AnyAsync(m => m.ExpiresAt <= now, ct))))
+        // One sweep per second at most, and only while a check, a ticket or a lease can change with time.
+        if (await db.Rooms.AnyAsync(r => r.CheckDeadline <= now, ct) || await db.Tickets.AnyAsync(ct)
+            || await db.RoomMembers.AnyAsync(m => m.ExpiresAt <= now, ct))
             await scope.ServiceProvider.GetRequiredService<LobbyService>().Sweep(ct);
     }
 }
