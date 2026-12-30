@@ -74,13 +74,9 @@ internal sealed class AccountMailWorker(
             {
                 break;
             }
-            catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException
-                or MailKit.CommandException or MailKit.ProtocolException or MailKit.Security.AuthenticationException
-                or System.Security.Authentication.AuthenticationException or OptionsValidationException
-                or Microsoft.Data.SqlClient.SqlException or Microsoft.EntityFrameworkCore.DbUpdateException
-                or System.Security.Cryptography.CryptographicException
-                or OperationCanceledException or MimeKit.ParseException)
+            catch (Exception ex)
             {
+                // Any failure stays with this request: an exception escaping ExecuteAsync would stop the host.
                 // SMTP exceptions can contain addresses or server output; never include a raw exception or link.
                 logger.LogError("Email de conta ({Purpose}) não enviado ({ErrorType}); um novo pedido pode ser feito.",
                     request.Kind, ex.GetType().Name);
