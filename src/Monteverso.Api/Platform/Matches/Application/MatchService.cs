@@ -67,7 +67,10 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
     static string[] Users(Match m) => m.Seats.Select(s => s.UserId).ToArray();
 
     // A deadline that only moved (presence changed) is saved without a new version, so pending actions stay valid.
-    async Task<(bool Changed, string[] Users)> Reconcile(Guid id, CancellationToken ct)
+    Task<(bool Changed, string[] Users)> Reconcile(Guid id, CancellationToken ct) =>
+        DbRetry.OnDeadlock(db, () => ReconcileOnce(id, ct), ct);
+
+    async Task<(bool Changed, string[] Users)> ReconcileOnce(Guid id, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await DbLock.Acquire(db, $"match:{id}", ct);
@@ -112,6 +115,15 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
 
     async Task<MatchView> Process(Guid id, string user, Command? command, CancellationToken ct, bool afterEnd = false)
     {
+        var (view, notify) = await DbRetry.OnDeadlock(db, () => ProcessOnce(id, user, command, afterEnd, ct), ct);
+        if (notify is not null) await notifier.Changed(notify);
+        return view;
+    }
+
+    /// <returns>The view and, when the table changed, the users to notify after the commit.</returns>
+    async Task<(MatchView View, string[]? Notify)> ProcessOnce(Guid id, string user, Command? command, bool afterEnd,
+        CancellationToken ct)
+    {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await DbLock.Acquire(db, $"match:{id}", ct);
         var m = await db.Matches.Include(x => x.Seats).SingleOrDefaultAsync(x => x.Id == id, ct);
@@ -121,7 +133,7 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
             throw new PlayException(404, "Partida não encontrada.");
         var table = Table(m);
         var now = clock.GetUtcNow();
-        if (seat is null) return await View(table, null, now, ct);
+        if (seat is null) return (await View(table, null, now, ct), null);
 
         var (deadline, deadlineSeat) = (m.Deadline, m.DeadlineSeat);
         var wasFinished = table.Finished;
@@ -143,8 +155,7 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
         if (changed || m.Deadline != deadline || m.DeadlineSeat != deadlineSeat) await db.SaveChangesAsync(ct);
         var view = await View(table, seat, now, ct);
         await tx.CommitAsync(ct);
-        if (changed) await notifier.Changed(notify.ToArray());
-        return view;
+        return (view, changed ? notify.ToArray() : null);
     }
 
     static long Milliseconds(TimeSpan span) => Math.Max(0, (long)span.TotalMilliseconds);

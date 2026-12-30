@@ -46,6 +46,13 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
 
     async Task<LobbyView?> Run(string? user, Change? change, CancellationToken ct)
     {
+        var (view, notify) = await DbRetry.OnDeadlock(db, () => RunOnce(user, change, ct), ct);
+        if (notify.Count > 0) await notifier.Changed([.. notify]);
+        return view;
+    }
+
+    async Task<(LobbyView? View, ISet<string> Notify)> RunOnce(string? user, Change? change, CancellationToken ct)
+    {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await DbLock.Acquire(db, "lobby", ct);
         var now = clock.GetUtcNow();
@@ -57,8 +64,7 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
         await db.SaveChangesAsync(ct);
         var view = user is null ? null : await View(user, ct);
         await tx.CommitAsync(ct);
-        if (notify.Count > 0) await notifier.Changed([.. notify]);
-        return view;
+        return (view, notify);
     }
 
     async Task<LobbyView> RunFor(string user, Change? change, CancellationToken ct) => (await Run(user, change, ct))!;
@@ -134,7 +140,11 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
             {
                 db.Rooms.Add(new LobbyRoom
                 {
-                    Code = NewCode(), Game = game.Info.Id, Mode = mode.Id, Capacity = group.Count, CreatedAt = now,
+                    Code = NewCode(),
+                    Game = game.Info.Id,
+                    Mode = mode.Id,
+                    Capacity = group.Count,
+                    CreatedAt = now,
                     CheckDeadline = now + ReadyWindow,
                     Members = group.Select(id => new RoomMember { UserId = id, JoinedAt = now, ExpiresAt = now + ReadyWindow }).ToList()
                 });
@@ -229,7 +239,12 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
             if (await db.Tickets.AnyAsync(t => t.UserId == user, ct)) throw new PlayException(409, Busy);
             db.Rooms.Add(new LobbyRoom
             {
-                Code = NewCode(), Game = game.Info.Id, Mode = mode.Id, Capacity = capacity, Public = isPublic, HostId = user,
+                Code = NewCode(),
+                Game = game.Info.Id,
+                Mode = mode.Id,
+                Capacity = capacity,
+                Public = isPublic,
+                HostId = user,
                 CreatedAt = now,
                 Members = [new RoomMember { UserId = user, JoinedAt = now, Ready = true,
                     ExpiresAt = now + (isPublic ? LobbyMembership.Lease : PrivateRoomLease) }]

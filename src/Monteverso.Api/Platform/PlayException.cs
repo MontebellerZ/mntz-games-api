@@ -1,5 +1,5 @@
 using Microsoft.AspNetCore.Diagnostics;
-using Microsoft.Data.SqlClient;
+using Monteverso.Infrastructure.Persistence;
 
 namespace Monteverso.Platform;
 
@@ -15,7 +15,8 @@ internal sealed class PlayExceptionHandler : IExceptionHandler
         var problem = error switch
         {
             PlayException ex => (ex.Status, ex.Message),
-            SqlException { Number: 51001 or 1205 } => (503, "Mesa ocupada. Atualize e tente novamente."),
+            _ when SqlErrors.Has(error, SqlErrors.LockUnavailable, SqlErrors.Deadlock) =>
+                (503, "Mesa ocupada. Atualize e tente novamente."),
             _ => (0, "")
         };
         if (problem.Item1 == 0) return false;
