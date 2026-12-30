@@ -117,11 +117,12 @@ public sealed partial class OnlineGameTests
         await TwoPlayers(host, a, b);
         var path = await Pair(a, b);
         failure.Arm(path, number);
-        var problem = await Send(a, HttpMethod.Get, path, status: (int)HttpStatusCode.ServiceUnavailable);
+        // Reads no longer take the match lock; actions still do.
+        var problem = await Send(a, HttpMethod.Post, path + "/resign", status: (int)HttpStatusCode.ServiceUnavailable);
         Assert.Equal("Mesa ocupada. Atualize e tente novamente.", problem["detail"]!.GetValue<string>());
         Assert.Equal(attempts, failure.Failures);
         failure.Disarm();
-        await Send(a, HttpMethod.Get, path);
+        await Send(a, HttpMethod.Post, path + "/resign");
     }
 
     [Fact]

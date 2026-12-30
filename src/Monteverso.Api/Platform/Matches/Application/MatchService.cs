@@ -197,7 +197,43 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
         return scores;
     }
 
-    public Task<MatchView> Read(Guid id, string user, CancellationToken ct) => Process(id, user, null, ct);
+    public async Task<MatchView> Read(Guid id, string user, CancellationToken ct) =>
+        await Peek(id, user, ct) ?? await Process(id, user, null, ct);
+
+    Task<int?> StoredVersion(Guid id, CancellationToken ct) =>
+        db.Matches.Where(m => m.Id == id).Select(m => (int?)m.Version).SingleOrDefaultAsync(ct);
+
+    /// <summary>
+    /// Read without the match lock or a transaction. Time and presence are applied in memory only; when they would change
+    /// the table or its deadline, null hands the read over to <see cref="Process"/>, which saves and notifies under the lock.
+    /// </summary>
+    /// <remarks>
+    /// Every change to the seats also increments <see cref="Match.Version"/>, so the same version read before and after
+    /// loading the match and its seats proves they come from one committed state. State and version share the row, so
+    /// the version returned is still the token that actions check.
+    /// </remarks>
+    async Task<MatchView?> Peek(Guid id, string user, CancellationToken ct)
+    {
+        var before = await StoredVersion(id, ct);
+        if (before is null) return null;
+        var m = await db.Matches.AsNoTracking().Include(x => x.Seats).SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (m is null || m.Version != before || await StoredVersion(id, ct) != before) return null;
+        var seat = m.Seats.SingleOrDefault(s => s.UserId == user);
+        // Outsiders of a running match get the 404 from the locked path.
+        if (seat is null && m.FinishedAt is null) return null;
+        var table = Table(m);
+        var now = clock.GetUtcNow();
+        if (seat is not null)
+        {
+            var (deadline, deadlineSeat) = (m.Deadline, m.DeadlineSeat);
+            if (table.Settle(now)) return null;
+            presence.Seen(user);
+            // Without the hub, each read pushes the reader's abandonment deadline: that move must be saved.
+            table.Schedule();
+            if (m.Deadline != deadline || m.DeadlineSeat != deadlineSeat) return null;
+        }
+        return await View(table, seat, now, ct);
+    }
 
     public Task<MatchView> Act(Guid id, string user, ActionCommand command, CancellationToken ct) =>
         Process(id, user, Sync((table, seat, now) =>
