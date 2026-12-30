@@ -140,7 +140,11 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
             {
                 db.Rooms.Add(new LobbyRoom
                 {
-                    Code = NewCode(), Game = game.Info.Id, Mode = mode.Id, Capacity = group.Count, CreatedAt = now,
+                    Code = NewCode(),
+                    Game = game.Info.Id,
+                    Mode = mode.Id,
+                    Capacity = group.Count,
+                    CreatedAt = now,
                     CheckDeadline = now + ReadyWindow,
                     Members = group.Select(id => new RoomMember { UserId = id, JoinedAt = now, ExpiresAt = now + ReadyWindow }).ToList()
                 });
@@ -235,7 +239,12 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
             if (await db.Tickets.AnyAsync(t => t.UserId == user, ct)) throw new PlayException(409, Busy);
             db.Rooms.Add(new LobbyRoom
             {
-                Code = NewCode(), Game = game.Info.Id, Mode = mode.Id, Capacity = capacity, Public = isPublic, HostId = user,
+                Code = NewCode(),
+                Game = game.Info.Id,
+                Mode = mode.Id,
+                Capacity = capacity,
+                Public = isPublic,
+                HostId = user,
                 CreatedAt = now,
                 Members = [new RoomMember { UserId = user, JoinedAt = now, Ready = true,
                     ExpiresAt = now + (isPublic ? LobbyMembership.Lease : PrivateRoomLease) }]
