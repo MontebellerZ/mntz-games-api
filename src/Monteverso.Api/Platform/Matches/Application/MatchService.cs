@@ -208,16 +208,38 @@ public sealed class MatchService(AppDbContext db, TimeProvider clock, MatchNotif
     /// the table or its deadline, null hands the read over to <see cref="Process"/>, which saves and notifies under the lock.
     /// </summary>
     /// <remarks>
-    /// Every change to the seats also increments <see cref="Match.Version"/>, so the same version read before and after
-    /// loading the match and its seats proves they come from one committed state. State and version share the row, so
-    /// the version returned is still the token that actions check.
+    /// Every change to the seats also increments <see cref="Match.Version"/>, so the version of the match read first and
+    /// read again after its seats proves they come from one committed state. State and version share the row, so the
+    /// version returned is still the token that actions check. An action committed in between only means a newer state
+    /// exists, so the read is retried a few times before it falls back to the lock.
+    /// While READ_COMMITTED_SNAPSHOT is off, each statement reads a single table: a join would hold the shared lock on
+    /// the match while waiting for seats that an action, which writes seats before the match, already holds. A deadlock
+    /// victim anyway only means another attempt.
     /// </remarks>
     async Task<MatchView?> Peek(Guid id, string user, CancellationToken ct)
     {
-        var before = await StoredVersion(id, ct);
-        if (before is null) return null;
-        var m = await db.Matches.AsNoTracking().Include(x => x.Seats).SingleOrDefaultAsync(x => x.Id == id, ct);
-        if (m is null || m.Version != before || await StoredVersion(id, ct) != before) return null;
+        for (var attempt = 0; attempt < PeekAttempts; attempt++)
+        {
+            try
+            {
+                var m = await db.Matches.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+                if (m is null) return null;
+                m.Seats = await db.MatchSeats.AsNoTracking().Where(s => s.MatchId == id).OrderBy(s => s.Seat).ToListAsync(ct);
+                if (await StoredVersion(id, ct) == m.Version) return await PeekView(m, user, ct);
+            }
+            catch (Exception ex) when (SqlErrors.Has(ex, SqlErrors.Deadlock))
+            {
+                // Real time on purpose: the jitter only moves the read away from the competing write.
+                await Task.Delay(TimeSpan.FromMilliseconds(5 + Random.Shared.Next(20)), ct);
+            }
+        }
+        return null;
+    }
+
+    const int PeekAttempts = 5;
+
+    async Task<MatchView?> PeekView(Match m, string user, CancellationToken ct)
+    {
         var seat = m.Seats.SingleOrDefault(s => s.UserId == user);
         // Outsiders of a running match get the 404 from the locked path.
         if (seat is null && m.FinishedAt is null) return null;
