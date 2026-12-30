@@ -211,7 +211,8 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
     }
 
     /// <summary>Plain reads: polling never waits for the lobby lock nor runs the sweep.</summary>
-    public Task<LobbyView> Read(string user, CancellationToken ct) => View(user, clock.GetUtcNow(), ct);
+    // Read-only and outside any transaction: while READ_COMMITTED_SNAPSHOT is off it can still be a deadlock victim.
+    public Task<LobbyView> Read(string user, CancellationToken ct) => DbRetry.OnDeadlock(db, () => View(user, clock.GetUtcNow(), ct), ct);
 
     /// <summary>Background resolution of ready checks and of the widening matchmaking window.</summary>
     public Task Sweep(CancellationToken ct) => Run(null, null, ct);
