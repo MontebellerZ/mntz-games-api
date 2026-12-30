@@ -46,6 +46,13 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
 
     async Task<LobbyView?> Run(string? user, Change? change, CancellationToken ct)
     {
+        var (view, notify) = await DbRetry.OnDeadlock(db, () => RunOnce(user, change, ct), ct);
+        if (notify.Count > 0) await notifier.Changed([.. notify]);
+        return view;
+    }
+
+    async Task<(LobbyView? View, ISet<string> Notify)> RunOnce(string? user, Change? change, CancellationToken ct)
+    {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await DbLock.Acquire(db, "lobby", ct);
         var now = clock.GetUtcNow();
@@ -57,8 +64,7 @@ public sealed class LobbyService(AppDbContext db, TimeProvider clock, MatchNotif
         await db.SaveChangesAsync(ct);
         var view = user is null ? null : await View(user, ct);
         await tx.CommitAsync(ct);
-        if (notify.Count > 0) await notifier.Changed([.. notify]);
-        return view;
+        return (view, notify);
     }
 
     async Task<LobbyView> RunFor(string user, Change? change, CancellationToken ct) => (await Run(user, change, ct))!;

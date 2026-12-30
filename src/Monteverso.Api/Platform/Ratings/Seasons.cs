@@ -41,7 +41,9 @@ public sealed class Seasons(AppDbContext db, TimeProvider clock) : ISeasons
             next is null ? null : Day(next.StartsAt).AddDays(-1)), Day(now));
     }
 
-    public async Task<SeasonResponse> Start(CancellationToken ct)
+    public Task<SeasonResponse> Start(CancellationToken ct) => DbRetry.OnDeadlock(db, () => StartOnce(ct), ct);
+
+    async Task<SeasonResponse> StartOnce(CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await DbLock.Acquire(db, "seasons", ct);
@@ -53,7 +55,10 @@ public sealed class Seasons(AppDbContext db, TimeProvider clock) : ISeasons
         return new(1, Day(now), null);
     }
 
-    public async Task<SeasonResponse> Schedule(int id, DateOnly lastDay, CancellationToken ct)
+    public Task<SeasonResponse> Schedule(int id, DateOnly lastDay, CancellationToken ct) =>
+        DbRetry.OnDeadlock(db, () => ScheduleOnce(id, lastDay, ct), ct);
+
+    async Task<SeasonResponse> ScheduleOnce(int id, DateOnly lastDay, CancellationToken ct)
     {
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await DbLock.Acquire(db, "seasons", ct);
